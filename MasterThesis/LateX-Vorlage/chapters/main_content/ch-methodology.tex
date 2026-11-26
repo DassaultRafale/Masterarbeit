@@ -1,0 +1,514 @@
+\chapter{Methodology}
+\label{chap:methodology}
+
+This chapter presents the methodological foundations of the gripper optimization study. It describes the research design, problem formulation,
+geometric parameterizations, objective criteria, selected optimization frameworks and algorithms, workpiece selection, evaluation architecture, and
+performance indicators. Implementation details and experimental configurations are presented
+in Chapter~\ref{chap:implementation}.
+
+\section{Research Design}
+\label{sec:research_design}
+
+\subsection{Research Paradigm}
+\label{subsec:research_paradigm}
+
+In this thesis, gripper configurations are represented by parameterized
+mathematical models and assessed using computational geometry. The
+optimization methods access these assessments as black-box evaluations.
+This approach reflects the dependence of gripper quality on the geometric
+interaction between the gripper and the workpiece, which can be difficult
+to characterize analytically. The selected optimization methods do not require gradients of the
+black-box objective functions.
+\subsection{Study Structure}
+\label{subsec:study_structure}
+
+The suction-cup and parallel-jaw grippers are treated as separate
+optimization studies. Each gripper--workpiece combination defines a
+separate problem instance, and each optimization run considers exactly
+one workpiece.
+
+For the suction-cup gripper, the positions of three cups are optimized
+with respect to the spatial and orientational diversity of valid grasps,
+the number of distinct valid grasps, and the triangle area formed by the
+cups.
+
+For the parallel-jaw gripper, a spline-based jaw contour is optimized
+for a predefined grasp set on the selected workpiece. The contour is
+evaluated according to its geometric proximity to the workpiece while
+excluding contact conditions classified as infeasible by the evaluator.
+
+Results from different workpieces or gripper types are analyzed
+separately and are not combined into a common Pareto front.
+
+\subsection{Experimental Setup}
+\label{subsec:experimental_setup}
+\label{sec:methodology_comparative_experiments}
+
+The selected algorithms are compared within each gripper--workpiece
+instance. To reduce differences unrelated to the optimization methods,
+they use the same geometric parameterization, variable bounds, objective
+definitions, feasibility conditions, and evaluation service.
+
+Independent repetitions of the stochastic methods are used to assess
+performance variability and robustness. Evaluation budgets are identical
+within each optimizer family but differ between evolutionary and
+Bayesian optimization, as specified in
+Section~\ref{sec:gripper_optimization_framework}.
+
+\section{Problem Formulation}
+\label{sec:methodology_problem_formulation}
+
+
+\subsection{Parameterization of Gripper Geometry}
+\label{subsec:methodology_decision_variables}
+
+A central methodological decision is the representation of gripper geometry as a finite-dimensional decision vector. The representation must provide
+sufficient geometric flexibility while remaining compact, interpretable, and suitable for black-box optimization
+~\cite{Ko2020A,Todescato,Wang2024Fin-Bayes:}.
+
+\subsubsection{Suction-Cup Gripper Representation}
+\label{subsubsec:suction_cup_representation}
+
+The suction-cup gripper consists of three cups whose positions must be
+represented in Cartesian space for grasp generation, collision checking,
+and objective computation. Independently optimizing their planar
+Cartesian coordinates would require six decision variables. A reduced
+polar parameterization is therefore selected to constrain the search
+space and encode geometric structure.
+
+The cup centers lie on a common circle of radius \(r\), measured in meters, with their
+positions determined by the angles \(\alpha_i\). The resulting decision vector
+is given by Eq.~\ref{eq:sc_decision_vector}:
+
+\begin{equation}
+    \label{eq:sc_decision_vector}
+    \begin{aligned}
+        \mathbf{q}_{\mathrm{SC}}
+        &= \left(r,\alpha_1,\alpha_2,\alpha_3\right),
+        \qquad \mathbf{q}_{\mathrm{SC}}\in\mathbb{R}^4, \\
+        &r\in\mathbb{R}, \qquad
+        \alpha_i\in\mathbb{R},
+        \quad \forall i\in\{1,2,3\}
+    \end{aligned}
+\end{equation}
+which reduces the number of optimization variables from six to four.
+
+\begin{figure}[H]
+    \centering
+    \begin{tikzpicture}
+        \node[inner sep=0, outer sep=0] (plot) {
+            \includegraphics[width=0.8\textwidth]
+            {fig/methodology/Polar Params.png}
+        };
+
+        % Labels placed in the image's white margins.
+    \node[anchor=north] at ([yshift=-1mm]plot.south)
+        {$x$ [m]};
+    \node[rotate=90] at ([xshift=18pt]plot.west)
+        {$y$ [m]};
+    \end{tikzpicture}
+
+    \caption{Polar parameterization of the suction-cup gripper.}
+    \label{fig:polar_sc}
+\end{figure}
+
+Figure~\ref{fig:polar_sc} illustrates this parameterization. The common
+radius \(r\) determines the radial distance of each cup center from the
+gripper Tool Center Point (TCP), while the angles \(\alpha_i\) determine
+the relative cup arrangement and its overall in-plane orientation.
+For this thesis, the gripper height is fixed at \(z_0 = 0.326\)~m,
+adopted from the suction-cup configuration employed in the bin-picking
+demonstration conducted by Fraunhofer IPA. The Cartesian position of cup \(i\) is obtained through the
+polar-to-Cartesian transformation given in
+Eq.~\ref{eq:sc_cartesian_positions}:
+\begin{equation}
+    \label{eq:sc_cartesian_positions}
+    \begin{aligned}
+        \mathbf{p}_i &=
+        \begin{bmatrix}
+            r\cos(\alpha_i) \\
+            r\sin(\alpha_i) \\
+            z_0
+        \end{bmatrix},
+        \qquad \forall i\in\{1,2,3\}, \\
+        &r,z_0\in\mathbb{R}, \qquad
+        \alpha_i\in\mathbb{R},\quad
+        \mathbf{p}_i\in\mathbb{R}^3,
+        \qquad \forall i\in\{1,2,3\}.
+    \end{aligned}
+\end{equation}
+The resulting Cartesian gripper configuration is given in
+Eq.~\ref{eq:sc_cartesian_configuration}:
+\begin{equation}
+    \label{eq:sc_cartesian_configuration}
+    \mathbf{P} = [\mathbf{p}_1,\mathbf{p}_2,\mathbf{p}_3],
+    \qquad \mathbf{P}\in\mathbb{R}^{3\times 3}.
+\end{equation}
+Thus, optimization operates in the reduced four-dimensional parameter
+space of \(\mathbf{q}_{\mathrm{SC}}\), while grasp evaluation operates on the derived
+Cartesian configuration \(\mathbf{P}\).
+
+All three angles are retained because grasp evaluation does not
+separately explore rotations of the cup configuration about the local
+\(z\)-axis, which is normal to the gripper plane. Changing all three
+angles by the same amount rotates the configuration about the gripper
+origin without altering the relative cup arrangement. Fixing
+\(\alpha_1=0\) would instead constrain the first cup to the positive
+direction of the grasp frame's first in-plane axis. Although the
+remaining angles could describe different relative arrangements, their
+overall orientation within that frame would be restricted. Retaining
+all three angles therefore allows the optimizer to explore both cup
+arrangement and in-plane orientation within the prescribed angular
+bounds.
+
+The common-circle constraint limits the search space while retaining
+flexibility for diverse triangular cup arrangements. A spatially
+distributed triangular arrangement is adopted as a design assumption
+to favor load distribution and resistance to external disturbances ~\cite{Roa_Suarez_2015}.
+The triangle area serves as a geometric proxy for this distribution,
+not as a guarantee of grasp stability, which also depends on seal
+quality, available suction forces, workpiece properties, and external
+loading.
+
+\subsubsection{Parallel-Jaw Gripper and Contour Representation}
+\label{subsubsec:two_finger_theory}
+
+The parallel-jaw gripper applies gripping forces through two opposing jaw
+surfaces. In this study, the design variables describe the contour of a
+raised gripping region on the jaws. The purpose of this representation is
+to explore how one rigid jaw design performs across several predefined grasp
+poses of a given workpiece.
+
+A spline-based representation provides a compact parameterization of the
+contour. Splines allow a range of curved profiles to be described with a small
+number of parameters, enabling the optimizer to explore jaw shapes that
+may conform to local workpiece contours at different grasp poses. Rather than optimizing the position of every point on the gripping
+surface, four depth parameters determine the profile along a fixed contour
+length. The parallel-jaw decision vector is given by
+Eq.~\ref{eq:pj_decision_vector}:
+
+\begin{equation}
+    \label{eq:pj_decision_vector}
+    \begin{gathered}
+        \mathbf{q}_{\mathrm{PJ}}
+        =
+        \left[ h_1,\, h_2,\, h_3,\, h_4 \right]^{\mathsf{T}}
+        \in \mathbb{R}^{4},
+        \\[4pt]
+        h_{j} \in \left\{ h \in \mathbb{R} \mid 1 \le h \le 10 \right\},
+        \quad
+        \forall\, j \in \{1,\ldots,4\}.
+    \end{gathered}
+\end{equation}
+
+The four depths are specified at relative positions $j/5$ along the contour length.
+The resulting interpolation points are given in
+Eq.~\ref{eq:jaw_contour_definition}:
+
+\begin{equation}
+    \label{eq:jaw_contour_definition}
+    \begin{gathered}
+        \begin{aligned}
+            \mathbf{s}_0 &= (h_1,0),
+            \qquad
+            \mathbf{s}_5 = (h_4,\ell_{\mathrm{gn}}),
+            \\
+            \mathbf{s}_j &=
+            \left(h_j,\frac{j}{5}\,\ell_{\mathrm{gn}}\right)
+            \in \mathbb{R}^{2},
+            \qquad
+            \forall\, j \in \{1,\ldots,4\},
+        \end{aligned}
+        \\[4pt]
+        h_j \in \left\{ h \in \mathbb{R} \mid 1 \le h \le 10 \right\},
+        \quad
+        \ell_{\mathrm{gn}} = 30.
+    \end{gathered}
+\end{equation}
+
+
+Each $h_j$ represents a contour depth relative to the uncut inward face of
+the gripping pad. The depth at each endpoint is set equal to the nearest
+interior depth parameter. This avoids forcing the contour to return to zero
+depth at the ends of the gripping region. The spline endpoint slopes are
+set to zero.
+
+
+\begin{figure}[H]
+    \centering
+    \begin{minipage}[c]{0.43\linewidth}
+        \centering
+        \includegraphics[
+            width=\linewidth,
+            height=0.34\textheight,
+            keepaspectratio
+            ]{fig/methodology/spline_new.png}
+            \par\smallskip
+            (a)
+        \end{minipage}\hfill
+        \begin{minipage}[c]{0.54\linewidth}
+            \centering
+            \includegraphics[
+                width=\linewidth,
+                height=0.34\textheight,
+            keepaspectratio
+            ]{fig/methodology/PJ_gripper_new.png}
+            \par\smallskip
+            (b)
+        \end{minipage}
+        \caption{Example of the parallel-jaw contour representation:
+        (a)~sampled contour defined by the four spline depth parameters;
+        (b)~corresponding mirrored jaw geometry with raised gripping pads.}
+        \label{fig:cubic_spline}
+    \end{figure}
+    
+    Figure~\ref{fig:cubic_spline} illustrates an example of the
+    parameterized contour and the corresponding mirrored jaw geometry.
+    The interpolation points define the cubic curve, which is sampled
+    to construct the CAD contour.
+
+    Equal depth parameters describe a flat, recessed gripping surface, whereas
+    different depths produce a varying contour. The second jaw is obtained by
+    mirroring the first, so the two jaw profiles are not optimized independently.
+    This restriction reduces the number of decision variables and represents a
+    symmetric jaw design. The generated jaw geometry
+    and the fixed implementation settings are described in
+    Section~\ref{sec:two_finger_api_evaluation}.
+    
+
+\subsection{Selection of Objective Functions for Multi-Suction Cup Gripper}
+\label{subsec:methodology_objectives}
+
+The objective functions define the properties used to distinguish effective gripper configurations. They must represent meaningful geometric
+performance criteria while remaining computable through the available evaluation models~\cite{Todescato,Wolniakowski2017Task}.
+
+For the multi-suction cup gripper, three objectives are used.
+
+\subsubsection{Grasp diversity}
+The first objective is the diversity of the valid grasps in position and orientation. A layout
+that can grasp the workpiece in only one region is of limited use when the part arrives in varying
+poses or when parts of its surface are blocked by fixtures or neighboring objects. A diversity
+measure captures this operational flexibility~\cite{Bo2023A,Pinskier2024Diversity-Based}.
+
+\subsubsection{Number of distinct grasps}
+\label{subsubsec:normalized_grasp_count}
+Diversity alone does not show how many alternatives exist, because two well-separated grasps can
+already produce a large spread. The number of distinct valid grasps is therefore the second
+objective, as a measure of robustness: the more distinct grasps a layout offers, the more likely a
+usable one remains when others are excluded by the scene or by reachability.
+
+\subsubsection{Support area}
+The third objective is the area of the triangle spanned by the three cups. A wider support polygon
+gives a longer lever arm against tilting moments, so the area serves as a stability proxy~\cite{Mantriota_2007}. It is a
+purely geometric measure. The area objective itself does not model suction force, sealing quality,
+material properties, or the center of mass. The area was also chosen because it
+conflicts with the first two objectives. A wide layout needs larger surface regions on which all
+three cups can seal, which reduces both the number and the spread of feasible grasps. This conflict
+is the central trade-off of the suction-cup design and is why a multi-objective formulation is
+needed. All three objectives are normalized so that they remain comparable across workpieces and
+within the hypervolume indicator.
+
+\subsection{Selection of Objective Functions for Two-Finger Gripper}
+\label{subsec:objective_two_finger_gripper}
+
+The objective of the parallel-jaw formulation is to assess a single jaw
+design at multiple predefined grasp poses of the selected workpiece. Each
+grasp pose includes both a position and an orientation. The poses are fixed
+during a run, while the jaw contour is varied by the optimizer.
+
+A separate objective is assigned to each grasp pose. This preserves
+information about the poses favored by a design and allows the optimizer to
+identify trade-offs rather than combining all poses into a single score.
+
+\subsubsection{Geometric proximity criterion}
+
+A voxel-based geometric proximity criterion is used as a computational proxy
+for how closely the opposing gripping surfaces approach the workpiece.
+For each pose, the jaws close symmetrically from their modeled starting
+positions. Jaw positions are evaluated only until the first sampled
+jaw--workpiece or jaw--jaw collision.
+
+At each reachable position, the criterion evaluates the proximity of the
+inward-facing region of each jaw to the workpiece. The two jaw scores are
+combined using a harmonic mean. This combination discourages designs in which
+one jaw is close to the workpiece while the other remains far away. The
+objective for a grasp pose is the highest combined score among the reachable
+sampled positions.
+
+This criterion is selected because it can be evaluated repeatedly for
+candidate geometries without requiring a physical grasp experiment for each
+candidate. It measures a geometric property of the modeled configuration:
+a higher score indicates that a greater proportion of the selected jaw
+surfaces is close to the workpiece under the implemented heuristic.
+
+The score is not a direct measure of contact area, curvature agreement,
+friction, gripping force, force closure, or grasp stability. The use of
+discrete voxels and sampled jaw positions also makes the result dependent on
+the evaluation resolution. The implementation and parameter values are
+given in Sections~\ref{sec:grasp_eval}
+and~\ref{sec:two_finger_objective_evaluation}.
+
+\section{Optimization Library Selection}
+\label{sec:methodology_library}
+
+The evolutionary optimization algorithms are selected from the \texttt{pymoo} framework. \texttt{pymoo} provides a unified Python interface for
+multi-objective evolutionary optimization, constraint handling, performance evaluation, and visualization. Using algorithms from a common framework
+reduces implementation differences and improves the reproducibility of the comparison. The framework also provides established multi-objective
+performance indicators, including hypervolume and inverted generational distance plus.~\cite{pymoo}
+
+Bayesian multi-objective optimization is represented using the \texttt{Ax} platform and its underlying \texttt{BoTorch} functionality. Bayesian
+optimization constructs probabilistic surrogate models of the black-box objective functions and uses an acquisition function to select promising
+candidate evaluations. \texttt{Ax} provides the experiment-management interface, while \texttt{BoTorch} provides the probabilistic modeling and
+acquisition-function capabilities.~\cite{olson2025ax,botorch}
+
+The use of established open-source frameworks avoids the need to implement the optimization methods, surrogate models, and acquisition functions from
+scratch. It also supports a more reproducible comparison between evolutionary and Bayesian optimization strategies.
+
+\section{Algorithm Selection}
+\label{sec:methodology_algorithm_selection}
+
+For the experimental comparison, NSGA-II, NSGA-III, MOEA/D, SMS-EMOA, CMOPSO, and multi-objective Bayesian optimization are selected.
+
+The selection is made to compare different approaches to multi-objective search under the same gripper-design problems and respective evaluation budgets.
+Including algorithms with different search principles reduces the extent to which the comparison is limited to variations of a single optimization
+strategy. It also allows the experiments to determine whether the relative performance depends on the selected gripper type or workpiece.
+
+\begin{itemize}
+    \item \textbf{NSGA-II} is selected as the baseline algorithm for the population-based comparison.
+
+    \item \textbf{NSGA-III} is included to compare the NSGA-II baseline with an alternative that organizes the search using predefined reference
+    directions.
+
+    \item \textbf{MOEA/D} is selected to include a decomposition-based approach and to examine how this formulation performs on the objective
+    trade-offs of the gripper-design problems.
+
+    \item \textbf{SMS-EMOA} is included as an indicator-based approach. Its selection also permits investigation of an algorithm whose search is
+    directly associated with hypervolume, one of the performance indicators used in this thesis (Section~\ref{sec:methodology_performance_indicators}).
+
+    \item \textbf{CMOPSO} is selected to include a swarm-based search method and thereby extend the population-based comparison beyond evolutionary
+    algorithms.
+
+   \item \textbf{Multi-objective Bayesian optimization} is included as a model-based
+    alternative to the population-based methods. It is used to assess whether a
+    sample-efficient, surrogate-based approach is practically applicable to the
+    investigated problems within the available computational resources.
+\end{itemize}
+
+Together, these algorithms form a deliberately varied comparison set containing dominance-based, reference-direction-based, decomposition-based,
+indicator-based, swarm-based, and model-based approaches. The experiments use this selection to determine which approaches provide suitable
+convergence, trade-off representation, and consistency for the suction-cup and parallel-jaw gripper-design problems.
+\section{Workpiece Selection}
+\label{sec:methodology_workpiece_selection}
+
+Four geometrically diverse workpieces are selected to examine whether
+optimization behavior changes across planar, cylindrical, elongated,
+and free-form geometries. Such diversity is relevant because algorithm
+performance can depend on the feasible design space and optimization
+landscape~\cite{Cenikj2022SELECTOR,Yazdani2020Benchmarking}.
+
+\begin{figure}[htbp]
+    \centering
+    \begin{subfigure}[t]{0.47\textwidth}
+        \centering
+        \includegraphics[
+            width=\linewidth,
+            height=0.17\textheight,
+            keepaspectratio
+        ]{fig/methodology/IPAIntermediatePlate.png}
+        \caption{IPA Intermediate Plate}
+        \label{fig:workpieces_IPAIntermediatePlate}
+    \end{subfigure}\hfill
+    \begin{subfigure}[t]{0.47\textwidth}
+        \centering
+        \includegraphics[
+            width=\linewidth,
+            height=0.17\textheight,
+            keepaspectratio
+        ]{fig/methodology/knob.png}
+        \caption{Knob}
+        \label{fig:workpieces_Knob}
+    \end{subfigure}
+
+    \par\medskip
+
+    \begin{subfigure}[t]{0.47\textwidth}
+        \centering
+        \includegraphics[
+            width=\linewidth,
+            height=0.17\textheight,
+            keepaspectratio
+        ]{fig/methodology/connecting_rod.png}
+        \caption{Connecting rod}
+        \label{fig:workpieces_ConnectingRod}
+    \end{subfigure}\hfill
+    \begin{subfigure}[t]{0.47\textwidth}
+        \centering
+        \includegraphics[
+            width=\linewidth,
+            height=0.17\textheight,
+            keepaspectratio
+        ]{fig/methodology/Bunny.png}
+        \caption{Stanford Bunny}
+        \label{fig:workpieces_Bunny}
+    \end{subfigure}
+
+    \caption{Selected workpieces representing planar, cylindrical,
+    elongated, and free-form geometries.}
+    \label{fig:workpieces}
+\end{figure}
+
+The \textbf{IPAIntermediatePlate}
+(Figure~\ref{fig:workpieces}(\subref{fig:workpieces_IPAIntermediatePlate}))
+is a regular industrial component with large planar regions and straight
+edges, representing structured, prismatic workpieces.
+The \textbf{Knob}
+(Figure~\ref{fig:workpieces}(\subref{fig:workpieces_Knob}))
+is predominantly cylindrical and rotationally symmetric, with a stepped
+circumferential profile.
+The \textbf{ConnectingRod}
+(Figure~\ref{fig:workpieces}(\subref{fig:workpieces_ConnectingRod}))
+is a flat, elongated component with a high length-to-width ratio and two
+circular ends connected by a narrow shaft, representing slender,
+asymmetric geometries.
+The \textbf{Stanford Bunny}
+(Figure~\ref{fig:workpieces}(\subref{fig:workpieces_Bunny}))
+provides a free-form, non-symmetric geometry with curved surfaces,
+irregular features, and substantial local variation.
+
+The \textbf{Knob} is sourced from the Mechanical Components Benchmark
+(MCB), whereas the \textbf{Stanford Bunny} originates from
+the Stanford 3D Scanning Repository~\cite{sangpil2020large, turk1994zippered}. All remaining
+workpieces are sourced from Fraunhofer IPA. Each workpiece defines an independent optimization instance, as described
+in Section~\ref{subsec:study_structure}.
+
+\section{Performance Indicators}
+\label{sec:methodology_performance_indicators}
+
+Algorithm performance is evaluated using three indicators: inverted
+generational distance plus (IGD+), hypervolume, and total optimization
+runtime. Together, they characterize approximation-set quality and
+computational cost.
+
+IGD+ is selected to assess how well an optimization run approximates the best trade-offs identified for a given gripper--workpiece problem. It is
+useful in this thesis because it considers both proximity to the reference front and the representation of different regions of that front. This
+enables the algorithms to be compared based on the overall quality of their approximation sets rather than on individual objective values alone.
+
+Hypervolume is selected as an aggregate measure of approximation-set quality. It provides a single value that reflects both convergence and
+the extent of the represented objective-space trade-offs. Considering the final value attained during a run is particularly relevant for the
+investigated black-box optimization problems because it identifies the best approximation quality reached within the available optimization budget,
+even when the quality of the population varies during a run.
+
+Total optimization runtime measures the wall-clock time of a complete
+run, including candidate generation, objective evaluation, optimizer
+updates, and monitoring performed during the timed run. It complements
+the quality indicators by indicating the computational effort required
+to obtain the reported results.
+
+The three indicators therefore provide complementary assessments of
+approximation quality and computational effort. Their values across
+independent repetitions are used to characterize both performance and
+its variability.
+
+
+\nomenclature{$\mathbf{q}_{\mathrm{SC}}$}{Four-dimensional decision vector defining the suction-cup gripper configuration}
+\nomenclature{$\mathbf{q}_{\mathrm{PJ}}$}{Four-dimensional decision vector defining the parallel-jaw gripper contour}

@@ -1,0 +1,992 @@
+% ============================================================================
+% Results chapter
+% Requires: graphicx, booktabs, amsmath, float
+% ============================================================================
+
+% Inserts the image if the file exists; otherwise shows a labelled placeholder.
+% \detokenize prints the path literally, so underscores in filenames are safe.
+\newcommand{\figslot}[1]{%
+    \IfFileExists{#1}{%
+        \includegraphics[width=\linewidth,height=0.5\textheight,keepaspectratio]{#1}%
+    }{%
+        \fbox{\parbox[c][0.3\textheight][c]{0.9\linewidth}{%
+            \centering\texttt{[Missing: \detokenize{#1}]}}}%
+    }%
+}
+% Convert a duration in seconds to hours and minutes.
+% Minutes are rounded to two decimal places.
+\ExplSyntaxOn
+\NewDocumentCommand{\runtime}{m}
+  {
+    \group_begin:
+    % Convert seconds to whole minutes.
+    \int_set:Nn \l_tmpa_int
+      { \fp_eval:n { round((#1) / 60, 0) } }
+
+    \ensuremath{
+      \int_div_truncate:nn { \l_tmpa_int } { 60 }
+      \,\mathrm{h}\;
+      \int_mod:nn { \l_tmpa_int } { 60 }
+      \,\mathrm{min}
+    }
+    \group_end:
+  }
+\ExplSyntaxOff
+% ============================================================================
+\chapter{Results}
+\label{chap:results}
+
+This chapter presents the evolutionary results for both grippers and
+the limited Bayesian results. The experimental configuration and
+result-processing procedures are described in
+Section~\ref{sec:gripper_optimization_framework}.
+
+For each algorithm and workpiece, optimization is repeated to assess
+variation in the results. Each repetition constitutes one run. The
+variation across runs is used to assess the consistency of the
+results. Five runs are performed for each suction-cup instance and
+three for each parallel-jaw instance.
+
+The indicators are used as follows:
+\begin{itemize}
+    \item \textbf{Hypervolume (HV)} measures the objective-space
+    volume covered by the cumulative nondominated archive (Archive HV), which retains
+    nondominated solutions found throughout a run. Higher values indicate
+    greater coverage.
+    \item \textbf{IGD+} is computed against one shared reference front
+    per workpiece, constructed from the final solutions of all five
+    evolutionary algorithms and all repeated runs.
+    IGD+ is compared across algorithms within a workpiece, but not
+    across workpieces.
+    \item \textbf{Runtime} is the mean of the individual optimization times across the repeated runs for each algorithm and workpiece. It indicates
+    the computational cost of obtaining the reported results, but is not used for ranking because runs use different hardware and execute
+    concurrently.
+\end{itemize}
+
+IGD+ is given priority in the overall assessment because it measures
+how closely each final solution set approximates the shared empirical
+reference front of the corresponding workpiece. This front combines
+the nondominated final solutions from all compared evolutionary runs.
+Archive HV provides complementary information, but includes solutions
+collected throughout the run rather than only the final returned set.
+
+When the indicators favor different algorithms and their mean HV values
+are close, the assessment selects the algorithm with the lowest mean
+IGD+.
+
+In the box plots, the interquartile range (IQR) is the difference
+between the 75th and 25th percentiles. The box spans these percentiles
+and represents the middle 50\% of the run values. A smaller IQR
+indicates less variation within this range.
+
+\subsubsection{Optimizer-Overhead Benchmark}
+
+A separate DTLZ3 test measures optimizer overhead (Section~\ref{subsec:dtlz3_theory}). The number of decision variables and objectives
+matches the respective gripper problems (Section~\ref{sec:methodology_problem_formulation}), while the population size and
+evaluation budgets match those in Table~\ref{tab:budget_termination}.
+Table~\ref{tab:dtlz_overhead} reports the measured overheads.
+
+\begin{table}[H]
+    \centering
+    \caption{DTLZ3 optimizer overhead for three objectives (20{,}000 evaluations) and four
+    objectives (10{,}000 evaluations).}
+    \label{tab:dtlz_overhead}
+    \begin{tabular}{@{}lrr@{}}
+        \toprule
+        Algorithm & 3 objectives [s] & 4 objectives [s] \\
+        \midrule
+        NSGA-II   & 1.108 & 0.605 \\
+        NSGA-III  & 1.281 & 0.778 \\
+        MOEA/D    & 7.340 & 4.043 \\
+        SMS-EMOA  & 1.515 & 25.522 \\
+        CMOPSO    & 1.973 & 1.542 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+The measured overheads are small relative to the multi-hour gripper
+runs. The benchmark therefore indicates low overhead under the
+tested conditions rather than measuring the overhead of each gripper run.
+
+% ============================================================================
+\section{Suction-Cup Gripper Results}
+\label{sec:results_sc}
+
+\subsection{Preliminary Two-Objective Runs}
+\label{subsec:results_sc_preliminary}
+
+Initial test runs use two objectives: the normalized triangle area
+$\hat{A}$ and the grasp diversity $D$. Figure~\ref{fig:sc_preliminary_pareto}
+shows that the resulting Pareto solutions contain only two grasps, mostly
+located at opposite ends of the workpiece. Two grasps at opposite ends
+already give a high diversity score, so maximizing $D$ favors layouts
+with exactly two grasps and gives no incentive to retain additional
+distinct grasps. For this reason, the normalized grasp count
+$\hat{n}_{\mathrm{g}}$ is added as a third objective
+(Section~\ref{subsubsec:normalized_grasp_count}). All suction-cup
+results below use this three-objective formulation.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.3\linewidth]{
+        fig/ch-result/SC_IPA_plate_2obj.png
+    }
+    \caption{Grasp points on the IPA Intermediate Plate from the two-objective
+        suction-cup run (area and diversity).}
+    \label{fig:sc_preliminary_pareto}
+\end{figure}
+% \begin{figure}[H]
+%     \centering
+%     \figslot{fig/ch-result/SC_IPA_plate_2obj.png}
+%     \caption{Grasp points on the IPA Intermediate Plate from the two-objective
+%     suction-cup run (area and diversity).}
+%     \label{fig:sc_preliminary_pareto}
+% \end{figure}
+
+\subsection{Individual Results per Workpiece}
+\label{subsec:results_sc_individual}
+
+\subsubsection{IPA Intermediate Plate}
+\label{subsubsec:results_sc_ipa}
+
+Table~\ref{tab:sc_evo_intermediate_plate} shows that SMS-EMOA
+exhibits better overall performance, with the lowest
+mean IGD+ and an archive HV close to that of NSGA-II, which has the
+highest mean HV. MOEA/D has the highest mean IGD+ and lowest mean HV.
+
+\begin{table}[H]
+    \centering
+    \renewcommand{\arraystretch}{1.4}
+    \setlength{\tabcolsep}{8pt}
+    \caption{Suction-cup results: IPA Intermediate Plate.}
+    \label{tab:sc_evo_intermediate_plate}
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{@{}lcccccc@{}}
+        \toprule
+        & \multicolumn{2}{c}{IGD+ ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Archive HV ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Runtime} \\
+        \cmidrule(lr){2-3}
+        \cmidrule(lr){4-5}
+        \cmidrule(lr){6-7}
+        Algorithm & Mean & SD & Mean & SD & Mean & SD \\
+        \midrule
+        CMOPSO   & 1.31 & 0.07 & 36.2609 & 0.4547 & \runtime{102500.411} & \runtime{2099.365} \\
+        MOEA/D   & 3.12 & 0.53 & 35.1511 & 0.8394 & \runtime{104270.559} & \runtime{2469.289} \\
+        NSGA-II  & 1.22 & 0.18 & \pmb{36.6788} & 0.1074 & \runtime{71979.758} & \runtime{785.410} \\
+        NSGA-III & 1.33 & 0.12 & 36.0382 & 0.5738 & \runtime{144361.236} & \runtime{1115.449} \\
+        SMS-EMOA & \pmb{0.67} & 0.03 & 36.6440 & 0.1195 & \runtime{67575.806} & \runtime{751.046} \\
+        \bottomrule
+    \end{tabular}%
+    }
+\end{table}
+
+\subsubsection{Knob}
+\label{subsubsec:results_sc_knob}
+Table~\ref{tab:sc_evo_knob} shows that SMS-EMOA exhibits favorable overall performance under the selected criterion, with the
+lowest mean IGD+. NSGA-III has the highest mean archive HV, while
+NSGA-II, NSGA-III, and SMS-EMOA remain close on both indicators.
+MOEA/D has the highest mean IGD+ and lowest mean HV.
+
+\begin{table}[H]
+    \centering
+    \renewcommand{\arraystretch}{1.4}
+    \setlength{\tabcolsep}{8pt}
+    \caption{Suction-cup results: Knob.}
+    \label{tab:sc_evo_knob}
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{@{}lcccccc@{}}
+        \toprule
+        & \multicolumn{2}{c}{IGD+ ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Archive HV ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Runtime} \\
+        \cmidrule(lr){2-3}
+        \cmidrule(lr){4-5}
+        \cmidrule(lr){6-7}
+        Algorithm & Mean & SD & Mean & SD & Mean & SD \\
+        \midrule
+        CMOPSO   & 0.84 & 0.06 & 14.4904 & 0.1792 & \runtime{56569.265} & \runtime{2020.695} \\
+        MOEA/D   & 3.64 & 0.48 & 11.6850 & 1.5776 & \runtime{82003.077} & \runtime{3013.775} \\
+        NSGA-II  & 0.54 & 0.07 & 16.1680 & 0.7480 & \runtime{63562.156} & \runtime{587.610} \\
+        NSGA-III & 0.55 & 0.23 & \pmb{16.3901} & 0.2235 & \runtime{53231.853} & \runtime{549.168} \\
+        SMS-EMOA & \pmb{0.52} & 0.17 & 16.0159 & 0.7223 & \runtime{46486.385} & \runtime{1317.062} \\
+        \bottomrule
+    \end{tabular}%
+    }
+\end{table}
+
+\subsubsection{Connecting Rod}
+\label{subsubsec:results_sc_connecting_rod}
+
+Table~\ref{tab:sc_evo_connecting_rod} shows that SMS-EMOA exhibits
+the better overall performance, with the lowest mean IGD+.
+NSGA-II has the highest mean archive HV, but the HV results overlap
+across algorithms. MOEA/D has the highest mean IGD+.
+
+\begin{table}[H]
+    \centering
+    \renewcommand{\arraystretch}{1.4}
+    \setlength{\tabcolsep}{8pt}
+    \caption{Suction-cup results: Connecting rod.}
+    \label{tab:sc_evo_connecting_rod}
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{@{}lcccccc@{}}
+        \toprule
+        & \multicolumn{2}{c}{IGD+ ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Archive HV ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Runtime} \\
+        \cmidrule(lr){2-3}
+        \cmidrule(lr){4-5}
+        \cmidrule(lr){6-7}
+        Algorithm & Mean & SD & Mean & SD & Mean & SD \\
+        \midrule
+        CMOPSO   & 1.62 & 0.20 & 22.3272 & 1.5303 & \runtime{44538.883} & \runtime{1172.267} \\
+        MOEA/D   & 3.07 & 0.38 & 22.1198 & 1.4572 & \runtime{56479.536} & \runtime{3251.055} \\
+        NSGA-II  & 1.72 & 0.11 & \pmb{22.4260} & 1.0695 & \runtime{59928.485} & \runtime{1524.375} \\
+        NSGA-III & 2.24 & 0.16 & 21.8313 & 1.0507 & \runtime{48552.106} & \runtime{507.506} \\
+        SMS-EMOA & \pmb{0.96} & 0.16 & 22.1022 & 0.9347 & \runtime{40901.314} & \runtime{458.885} \\
+        \bottomrule
+    \end{tabular}%
+    }
+\end{table}
+
+\subsubsection{Stanford Bunny}
+\label{subsubsec:results_sc_bunny}
+
+Table~\ref{tab:sc_evo_bunny} shows that SMS-EMOA exhibits the most
+favorable overall performance, achieving both the lowest mean IGD+
+and highest mean archive HV. NSGA-II follows in mean IGD+ and has a
+comparable mean HV. MOEA/D has the highest mean IGD+ and lowest
+mean HV.
+
+\begin{table}[H]
+    \centering
+    \renewcommand{\arraystretch}{1.4}
+    \setlength{\tabcolsep}{8pt}
+    \caption{Suction-cup results: Stanford Bunny.}
+    \label{tab:sc_evo_bunny}
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{@{}lcccccc@{}}
+        \toprule
+        & \multicolumn{2}{c}{IGD+ ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Archive HV ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Runtime} \\
+        \cmidrule(lr){2-3}
+        \cmidrule(lr){4-5}
+        \cmidrule(lr){6-7}
+        Algorithm & Mean & SD & Mean & SD & Mean & SD \\
+        \midrule
+        CMOPSO   & 1.08 & 0.34 & 10.6849 & 0.2115 & \runtime{81632.145} & \runtime{439.425} \\
+        MOEA/D   & 1.89 & 0.35 & 10.0459 & 0.5873 & \runtime{91043.000} & \runtime{1149.292} \\
+        NSGA-II  & 0.49 & 0.10 & 11.2790 & 0.3808 & \runtime{58394.654} & \runtime{801.160} \\
+        NSGA-III & 0.86 & 0.19 & 11.1428 & 0.2537 & \runtime{113785.435} & \runtime{1261.129} \\
+        SMS-EMOA & \pmb{0.29} & 0.02 & \pmb{11.3125} & 0.3888 & \runtime{52652.750} & \runtime{776.808} \\
+        \bottomrule
+    \end{tabular}%
+    }
+\end{table}
+
+\subsection{Cross-Workpiece Summary}
+\label{subsec:results_sc_summary}
+
+Figures~\ref{fig:sc_summary_igdplus} and~\ref{fig:sc_summary_hv}
+show IGD+ and final archive HV for all algorithms and workpieces.
+Boxes show the median and interquartile range, red markers show the
+mean $\pm$ one sample standard deviation, and dots show individual
+runs ($n=5$ per algorithm).
+
+\begin{figure}[H]
+    \centering
+    \figslot{fig/ch-result/SC_COMPLETED_igd_plus.png}
+    \caption{IGD+ per workpiece and algorithm ($n=5$ runs per algorithm; lower is better).
+    Values use the shared reference front of each workpiece.}
+    \label{fig:sc_summary_igdplus}
+\end{figure}
+
+Figure~\ref{fig:sc_summary_igdplus} shows that SMS-EMOA has the
+lowest mean IGD+ on all four workpieces, while MOEA/D has the highest.
+On the Knob, the results of SMS-EMOA, NSGA-II, and NSGA-III are close,
+with overlapping run-to-run variation.
+
+SMS-EMOA shows a small spread on the IPA Intermediate Plate and
+Stanford Bunny. CMOPSO varies more on the Bunny, while MOEA/D shows
+considerable variation on several workpieces.
+
+\begin{figure}[H]
+    \centering
+    \figslot{fig/ch-result/SC_COMPLETED_archive_hv_final.png}
+    \caption{Final archive hypervolume per workpiece and algorithm ($n=5$ runs per algorithm;
+    higher is better).}
+    \label{fig:sc_summary_hv}
+\end{figure}
+
+Figure~\ref{fig:sc_summary_hv} shows that NSGA-II and SMS-EMOA have
+similar, high mean HV values on the IPA Intermediate Plate and
+Stanford Bunny. On the Knob, NSGA-II, NSGA-III, and SMS-EMOA form a
+leading group, while CMOPSO and MOEA/D have lower means. On the Connecting rod, the run values cover a broad, partly overlapping
+range, and the mean HV values are close.
+
+% \begin{figure}[H]
+%     \centering
+%     \figslot{fig/ch-result/SC_COMPLETED_runtime_s.png}
+%     \caption{Wall-clock time per workpiece and algorithm ($n=5$ runs per algorithm; seconds;
+%     indicative only, as the runs used different GPUs).}
+%     \label{fig:sc_summary_runtime}
+% \end{figure}
+
+% Figure~\ref{fig:sc_summary_runtime} shows that run-to-run spread is small for most
+% algorithm--workpiece combinations. The ordering of the algorithms changes between workpieces.
+% For example, NSGA-III is the slowest on the Stanford Bunny and the IPA Intermediate Plate,
+% while NSGA-II is the slowest on the Connecting rod and MOEA/D on the Knob. Because the runs used
+% different GPUs, these differences cannot be separated from hardware effects. The figure is
+% therefore used only to describe the computational cost, and no runtime ranking is drawn.
+
+\subsection{Hypervolume Progression}
+\label{subsec:results_sc_progression}
+
+\begin{figure}[H]
+    \centering
+    \figslot{fig/ch-result/SC_COMPLETED_hv_progression.png}
+    \caption{Cumulative archive hypervolume over evaluations, per workpiece and algorithm
+    (mean across $n=5$ runs; shading: $\pm 1$ sample SD).}
+    \label{fig:sc_hv_progression}
+\end{figure}
+
+Figure~\ref{fig:sc_hv_progression} shows rapid initial HV improvement,
+followed by slower gains. On the Bunny, SMS-EMOA and NSGA-II end at the highest mean HV levels,
+while MOEA/D remains lowest. On the Connecting rod, MOEA/D leads
+early, but the curves approach a narrow range later in the run.
+CMOPSO shows a late stepwise improvement.
+
+On the IPA Intermediate Plate, NSGA-II and SMS-EMOA reach the highest
+mean HV levels, while MOEA/D ends lowest. On the Knob, NSGA-II,
+NSGA-III, and SMS-EMOA form the leading group, while CMOPSO and
+MOEA/D remain below them. MOEA/D also shows substantial run-to-run
+variation on this workpiece.
+
+The leading curves remain close and their variability bands overlap on
+several workpieces. Continued HV improvement therefore does not
+necessarily produce a clearer distinction between the leading methods.
+
+Several curves continue to improve near 20{,}000 evaluations, so the
+current budget does not establish when further gains become negligible.
+The low overhead measured on DTLZ3 (Table~\ref{tab:dtlz_overhead})
+suggests that repeated geometric evaluations are a major contributor
+to optimization time. Hyperparameter optimization of the evaluation
+budget and other algorithm settings is therefore needed to balance HV
+improvement against computational cost.
+
+% ============================================================================
+% ============================================================================
+\section{Two-Finger Gripper Results}
+\label{sec:results_tf}
+
+
+\subsection{Individual Results per Workpiece}
+\label{subsec:results_tf_individual}
+
+\subsubsection{IPA Intermediate Plate}
+\label{subsubsec:results_tf_ipa}
+
+CMOPSO has the lowest mean IGD+ and the highest mean archive HV, with
+SMS-EMOA close on both indicators. NSGA-II and NSGA-III have identical
+reported mean IGD+ and HV values, which lie close to the leading results.
+MOEA/D has the highest mean IGD+ and the lowest mean HV. The IGD+ spread
+of CMOPSO and SMS-EMOA is larger than that of the other algorithms,
+while MOEA/D has the widest HV spread
+(Table~\ref{tab:tf_evo_intermediate_plate}).
+
+\begin{table}[H]
+    \centering
+    \renewcommand{\arraystretch}{1.4}
+    \setlength{\tabcolsep}{8pt}
+    \caption{Two-finger results: IPA Intermediate Plate.}
+    \label{tab:tf_evo_intermediate_plate}
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{@{}lcccccc@{}}
+        \toprule
+        & \multicolumn{2}{c}{IGD+ ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Archive HV ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Runtime} \\
+        \cmidrule(lr){2-3}
+        \cmidrule(lr){4-5}
+        \cmidrule(lr){6-7}
+        Algorithm & Mean & SD & Mean & SD & Mean & SD \\
+        \midrule
+        CMOPSO   & \pmb{0.12} & 0.11 & \pmb{8.5574} & 0.0051 & \runtime{17420.663} & \runtime{0.450} \\
+        MOEA/D   & 1.25 & 0.00 & 8.3811 & 0.1327 & \runtime{12012.617} & \runtime{0.250} \\
+        NSGA-II  & 0.19 & 0.00 & 8.5544 & 0.0000 & \runtime{27741.776} & \runtime{0.836} \\
+        NSGA-III & 0.19 & 0.00 & 8.5544 & 0.0000 & \runtime{12001.260} & \runtime{0.509} \\
+        SMS-EMOA & 0.13 & 0.10 & 8.5572 & 0.0048 & \runtime{41562.626} & \runtime{17.506} \\
+        \bottomrule
+    \end{tabular}%
+    }
+\end{table}
+
+\subsubsection{Knob}
+\label{subsubsec:results_tf_knob}
+
+NSGA-II has the lowest mean IGD+, while NSGA-III has the highest mean
+archive HV. SMS-EMOA and NSGA-III follow NSGA-II in mean IGD+, although
+the SMS-EMOA runs show a larger spread. CMOPSO and MOEA/D have lower mean
+HV than the other three algorithms. MOEA/D has the highest mean IGD+ and
+the lowest mean HV
+(Table~\ref{tab:tf_evo_knob}).
+
+\begin{table}[H]
+    \centering
+    \renewcommand{\arraystretch}{1.4}
+    \setlength{\tabcolsep}{8pt}
+    \caption{Two-finger results: Knob.}
+    \label{tab:tf_evo_knob}
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{@{}lcccccc@{}}
+        \toprule
+        & \multicolumn{2}{c}{IGD+ ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Archive HV ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Runtime} \\
+        \cmidrule(lr){2-3}
+        \cmidrule(lr){4-5}
+        \cmidrule(lr){6-7}
+        Algorithm & Mean & SD & Mean & SD & Mean & SD \\
+        \midrule
+        CMOPSO   & 1.22 & 0.07 & 1.5451 & 0.0049 & \runtime{15716.719} & \runtime{0.192} \\
+        MOEA/D   & 1.44 & 0.18 & 1.5189 & 0.0296 & \runtime{8434.560} & \runtime{0.167} \\
+        NSGA-II  & \pmb{0.77} & 0.02 & 1.6189 & 0.0026 & \runtime{6331.150} & \runtime{37.742} \\
+        NSGA-III & 1.19 & 0.06 & \pmb{1.6336} & 0.0137 & \runtime{8149.467} & \runtime{0.349} \\
+        SMS-EMOA & 1.15 & 0.24 & 1.6142 & 0.0065 & \runtime{29622.059} & \runtime{1.386} \\
+        \bottomrule
+    \end{tabular}%
+    }
+\end{table}
+
+\subsubsection{Connecting Rod}
+\label{subsubsec:results_tf_connecting_rod}
+
+NSGA-III has the lowest mean IGD+ and the highest mean archive HV, with
+NSGA-II very close on both indicators. Their mean IGD+ values both round
+to 0.31\,\%, although NSGA-III is marginally lower before rounding.
+SMS-EMOA follows them in mean IGD+ and has the widest HV spread.
+CMOPSO has the highest mean IGD+ and the lowest mean HV
+(Table~\ref{tab:tf_evo_connecting_rod}).
+
+\begin{table}[H]
+    \centering
+    \renewcommand{\arraystretch}{1.4}
+    \setlength{\tabcolsep}{8pt}
+    \caption{Two-finger results: Connecting rod.}
+    \label{tab:tf_evo_connecting_rod}
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{@{}lcccccc@{}}
+        \toprule
+        & \multicolumn{2}{c}{IGD+ ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Archive HV ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Runtime} \\
+        \cmidrule(lr){2-3}
+        \cmidrule(lr){4-5}
+        \cmidrule(lr){6-7}
+        Algorithm & Mean & SD & Mean & SD & Mean & SD \\
+        \midrule
+        CMOPSO   & 0.80 & 0.10 & 2.1034 & 0.0171 & \runtime{20514.966} & \runtime{0.440} \\
+        MOEA/D   & 0.74 & 0.09 & 2.1137 & 0.0132 & \runtime{18842.752} & \runtime{0.417} \\
+        NSGA-II  & 0.31 & 0.03 & 2.1440 & 0.0093 & \runtime{43892.815} & \runtime{0.506} \\
+        NSGA-III & \pmb{0.31} & 0.06 & \pmb{2.1468} & 0.0107 & \runtime{18946.798} & \runtime{0.473} \\
+        SMS-EMOA & 0.48 & 0.15 & 2.1351 & 0.0438 & \runtime{63910.604} & \runtime{2.787} \\
+        \bottomrule
+    \end{tabular}%
+    }
+\end{table}
+
+\subsubsection{Stanford Bunny}
+\label{subsubsec:results_tf_bunny}
+
+NSGA-II has the lowest mean IGD+ and the highest mean archive HV.
+SMS-EMOA follows NSGA-II in mean IGD+, while NSGA-III is close to
+NSGA-II in mean HV. CMOPSO shows the widest IGD+ spread, with two runs
+near the lower end and one substantially higher. MOEA/D has the highest
+mean IGD+ and the lowest mean HV, as well as the widest HV spread
+(Table~\ref{tab:tf_evo_bunny}).
+
+\begin{table}[H]
+    \centering
+    \renewcommand{\arraystretch}{1.4}
+    \setlength{\tabcolsep}{8pt}
+    \caption{Two-finger results: Stanford Bunny.}
+    \label{tab:tf_evo_bunny}
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{@{}lcccccc@{}}
+        \toprule
+        & \multicolumn{2}{c}{IGD+ ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Archive HV ($\times 10^{-2}$) [$-$]}
+        & \multicolumn{2}{c}{Runtime} \\
+        \cmidrule(lr){2-3}
+        \cmidrule(lr){4-5}
+        \cmidrule(lr){6-7}
+        Algorithm & Mean & SD & Mean & SD & Mean & SD \\
+        \midrule
+        CMOPSO   & 0.83 & 1.03 & 0.2861 & 0.0145 & \runtime{18092.690} & \runtime{0.410} \\
+        MOEA/D   & 2.27 & 0.20 & 0.2389 & 0.0297 & \runtime{13502.437} & \runtime{0.396} \\
+        NSGA-II  & \pmb{0.48} & 0.04 & \pmb{0.2907} & 0.0013 & \runtime{10529.922} & \runtime{49.108} \\
+        NSGA-III & 0.92 & 0.05 & 0.2897 & 0.0018 & \runtime{13502.657} & \runtime{0.236} \\
+        SMS-EMOA & 0.59 & 0.02 & 0.2882 & 0.0001 & \runtime{47072.627} & \runtime{1.151} \\
+        \bottomrule
+    \end{tabular}%
+    }
+\end{table}
+
+Runtime values in the tables are rounded to the nearest minute.
+Consequently, a displayed standard deviation of $0\,\mathrm{h}\,
+0\,\mathrm{min}$ can represent a nonzero variation of less than
+half a minute.
+
+\subsection{Cross-Workpiece Summary}
+\label{subsec:results_tf_summary}
+
+% Figures~\ref{fig:tf_summary_igdplus}, \ref{fig:tf_summary_hv},
+% and~\ref{fig:tf_summary_runtime} show the indicators for all algorithms
+% and workpieces. Boxes show the median and interquartile range, red
+% markers show the mean $\pm$ one sample standard deviation, and dots show
+% individual runs ($n=3$ per algorithm).
+Figures~\ref{fig:tf_summary_igdplus} and~\ref{fig:tf_summary_hv}
+show IGD+ and final archive HV for all algorithms and workpieces.
+Boxes show the median and interquartile range, red markers show the
+mean $\pm$ one sample standard deviation, and dots show individual
+runs ($n=3$ per algorithm).
+
+
+\begin{figure}[H]
+    \centering
+    \figslot{fig/ch-result/PJ_Results_New_igd_plus.png}
+    \caption{IGD+ per workpiece and algorithm
+    ($n=3$ runs per algorithm; lower is better). The plot shows
+    dimensionless decimal values, whereas the tables report percentages.
+    Values use the shared reference front of each workpiece.}
+    \label{fig:tf_summary_igdplus}
+\end{figure}
+
+Figure~\ref{fig:tf_summary_igdplus} shows that NSGA-II is among the
+algorithms with the lowest mean IGD+ on all four workpieces. It has
+the lowest mean on the Knob and Stanford Bunny and is close to
+NSGA-III on the Connecting rod. On the IPA Intermediate Plate,
+CMOPSO and SMS-EMOA have the lowest and closely spaced means.
+
+CMOPSO shows a wide spread on the Bunny: two runs have low IGD+
+values, while one is substantially higher. MOEA/D has the highest
+mean on the Bunny, Knob, and plate. These comparisons are descriptive
+and based on three runs per algorithm.
+
+\begin{figure}[H]
+    \centering
+    \figslot{fig/ch-result/PJ_Results_New_archive_hv_final.png}
+    \caption{Final archive hypervolume per workpiece and algorithm
+    ($n=3$ runs per algorithm; higher is better).}
+    \label{fig:tf_summary_hv}
+\end{figure}
+
+Figure~\ref{fig:tf_summary_hv} shows that NSGA-III is among the
+algorithms with the highest mean archive HV on all four workpieces.
+It has the highest mean on the Connecting rod and Knob, and remains
+close to the highest mean on the Stanford Bunny and IPA Intermediate
+Plate. NSGA-II has the highest mean on the Bunny, while CMOPSO has
+the highest mean on the plate.
+
+On the plate, CMOPSO, NSGA-II, NSGA-III, and SMS-EMOA have closely
+grouped results. On the Connecting rod, NSGA-II and NSGA-III have
+similar means, while SMS-EMOA shows a wider spread. MOEA/D has the
+lowest mean on the plate, Knob, and Bunny.
+
+% \begin{figure}[H]
+%     \centering
+%     \figslot{fig/ch-result/PJ_Results_New_runtime_s.png}
+%     \caption{Wall-clock time per workpiece and algorithm
+%     ($n=3$ runs per algorithm; seconds; indicative only, as the runs
+%     used different GPUs).}
+%     \label{fig:tf_summary_runtime}
+% \end{figure}
+
+% Figure~\ref{fig:tf_summary_runtime} shows small runtime spreads relative
+% to the differences between algorithm--workpiece combinations. SMS-EMOA
+% has the highest mean runtime on all four workpieces. The ordering of the
+% other algorithms varies. For example, NSGA-II has the lowest mean
+% runtime on the Stanford Bunny and the Knob, but a higher mean than
+% CMOPSO, MOEA/D, and NSGA-III on the Connecting rod and the IPA
+% Intermediate Plate.
+
+% Because the runs used different GPUs, these differences cannot be
+% attributed to the algorithms alone. The runtimes are therefore reported
+% as descriptive computational costs rather than used for ranking.
+
+\subsection{Hypervolume Progression}
+\label{subsec:results_tf_progression}
+
+\begin{figure}[H]
+    \centering
+    \figslot{fig/ch-result/PJ_Results_New_hv_progression.png}
+    \caption{Cumulative archive hypervolume over evaluations, per
+    workpiece and algorithm (mean across $n=3$ runs; shading:
+    $\pm 1$ sample SD).}
+    \label{fig:tf_hv_progression}
+\end{figure}
+
+Figure~\ref{fig:tf_hv_progression} shows rapid initial HV improvement,
+followed by slower gains. On the IPA Intermediate Plate, most algorithms
+reach closely grouped plateaus early, while MOEA/D remains lower and
+improves in later steps.
+
+On the Connecting rod, the curves approach a narrow range, with
+NSGA-III and NSGA-II ending at the highest mean levels. On the Stanford
+Bunny, NSGA-II ends highest, while MOEA/D remains below the other
+algorithms and shows a wider variability band. On the Knob, NSGA-III
+ends highest, and the leading curves continue to improve gradually near
+10{,}000 evaluations.
+
+Several leading curves remain close and their variability bands
+overlap. The leading mean also varies across workpieces, so continued
+improvement does not necessarily establish a clear advantage for one
+method.
+
+The DTLZ3 benchmark reports low overhead under its tested conditions
+(Table~\ref{tab:dtlz_overhead}), suggesting that repeated geometric
+evaluations contribute substantially to optimization time.
+Hyperparameter optimization of the evaluation budget and other algorithm
+settings is therefore needed to balance HV improvement against cost.
+
+% ============================================================================
+\section{Qualitative Inspection of Selected Solutions}
+\label{sec:qualitative_inspection}
+
+This section complements the quantitative results with a visual
+inspection of selected Pareto solutions. One solution is shown for
+each gripper--workpiece combination. For each instance, a run among
+the best or second-best runs across the compared algorithms was
+selected using either final archive hypervolume or IGD+. A solution
+from that run was then selected manually to favor high values across
+the objectives. This selection represents a subjective compromise
+rather than the result of a formal decision-making criterion.
+
+The examples illustrate individual trade-offs and are not necessarily
+representative of the complete Pareto fronts. Since the images are
+generated using the same evaluation pipelines as the optimization,
+they do not independently validate those pipelines or establish
+physical grasp feasibility.
+
+The objective values below are reported in the natural maximization
+convention. Values stored by the evolutionary framework were negated
+for minimization and have therefore been negated again for presentation.
+Decision variables and objective values are rounded.
+
+\subsection{Qualitative Inspection of Multi-Suction Cup Gripper}
+\label{subsec:qualitative_suction}
+
+Figure~\ref{fig:qualitative_suction} shows the retained grasp sets for
+four selected suction-cup layouts. Green square markers indicate the suction-cup
+positions, yellow markers indicate the tool center point (TCP), and the red,
+green, and blue lines indicate the axes of the grasp pose. The translucent
+triangles connect the three cup positions at each grasp pose. The figures show
+the grasp sets used to calculate diversity and normalized grasp count described in Section~\ref{sec:multi_sc_objective_evaluation}.
+
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[
+            width=\linewidth,
+            height=0.23\textheight,
+            keepaspectratio
+        ]{fig/ch-validation/suctioncup_IPAIntermediatePlate_SMSEMOA_200Gen.png}
+        \caption{IPA Intermediate Plate; SMS-EMOA}
+        \label{fig:qualitative_sc_plate}
+    \end{subfigure}\hfill
+    \begin{subfigure}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[
+            width=\linewidth,
+            height=0.23\textheight,
+            keepaspectratio
+        ]{fig/ch-validation/suctioncup_MCBA_Knob_NSGA3_200Gen.png}
+        \caption{Knob; NSGA-III}
+        \label{fig:qualitative_sc_knob}
+    \end{subfigure}
+
+    \par\medskip
+
+    \begin{subfigure}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[
+            width=\linewidth,
+            height=0.23\textheight,
+            keepaspectratio
+        ]{fig/ch-validation/suctioncup_IPAConnectingRod_SMSEMOA_200Gen.png}
+        \caption{Connecting rod; SMS-EMOA}
+        \label{fig:qualitative_sc_rod}
+    \end{subfigure}\hfill
+    \begin{subfigure}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[
+            width=\linewidth,
+            height=0.23\textheight,
+            keepaspectratio
+        ]{fig/ch-validation/suctioncup_IPABunny_SMSEMOA_200Gen.png}
+        \caption{Stanford Bunny; SMS-EMOA}
+        \label{fig:qualitative_sc_bunny}
+    \end{subfigure}
+
+    \caption{Retained grasp sets for selected multi-suction-cup
+    solutions. Each translucent triangle connects the three cup
+    positions at one grasp pose.}
+    \label{fig:qualitative_suction}
+\end{figure}
+
+For each layout, the decision vector is
+$\mathbf{q}_{\mathrm{SC}}=(r,\alpha_1,\alpha_2,\alpha_3)$, where
+$r$ is in meters and the angles are in radians. The objective vector
+is $(D,\hat{n}_{\mathrm{g}},\hat{A})$.
+The decision variables and objective values of the selected designs are
+listed in Table~\ref{tab:qualitative_sc_values}.
+
+\begin{table}[H]
+    \centering
+    \small
+    \setlength{\tabcolsep}{4pt}
+\caption{Selected suction-cup designs and their objectives.}
+    \label{tab:qualitative_sc_values}
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{@{}lcccccccc@{}}
+        \toprule
+        & \multicolumn{4}{c}{Decision variables}
+        & \multicolumn{3}{c}{Objectives} & \\
+        \cmidrule(lr){2-5}
+        \cmidrule(lr){6-8}
+        Workpiece
+        & $r$ [m] & $\alpha_1$ [rad] & $\alpha_2$ [rad] & $\alpha_3$ [rad]
+        & $D$ [$-$] & $\hat{n}_{\mathrm{g}}$ [$-$] & $\hat{A}$ [$-$]
+        & Grasps \\
+        \midrule
+        IPA Intermediate Plate
+            & 0.023124 & 3.2962 & 0.7594 & 4.5371
+            & 0.4193 & 1.0000 & 0.1965 & 15 \\
+        Knob
+            & 0.018171 & 1.5032 & 4.3042 & 4.9955
+            & 0.5252 & 0.3333 & 0.0757 & 5 \\
+        Connecting rod
+            & 0.015658 & 2.6149 & 1.7993 & 4.4834
+            & 0.4704 & 0.7333 & 0.0531 & 11 \\
+        Stanford Bunny
+            & 0.006270 & 4.1452 & 1.9641 & 0.0507
+            & 0.2851 & 0.4667 & 0.0176 & 7 \\
+        \bottomrule
+    \end{tabular}%
+    }
+\end{table}
+
+The grasp counts correspond to the normalized grasp-count objective
+with $K_{\mathrm{clst}}=15$. The figures show grasps in different
+regions of each workpiece. Some grasps are concentrated in particular
+areas, as visible on the connecting rod, while the plate and Bunny
+examples show grasps across multiple surface regions.
+
+The positions and pose axes provide an intuitive impression of spatial
+and orientational diversity. However, the diversity objective combines
+normalized pairwise measures, so its numerical value cannot be
+determined from the images alone. Similarly, the triangles illustrate
+the cup arrangement, but their apparent size depends on the viewing
+projection.
+
+The figures illustrate the grasp sets produced by the computational
+evaluation. They do not establish that the layouts will form seals or
+withstand external loads in a physical grasp.
+
+\subsection{Qualitative Inspection of Two-Finger Gripper}
+\label{subsec:qualitative_two_finger}
+
+Figure~\ref{fig:qualitative_two_finger} shows one selected parallel-jaw
+design for each workpiece. For each workpiece, the design is taken from
+the algorithm with the highest mean archive hypervolume in
+Section~\ref{sec:results_tf}. The displayed grasp pose corresponds to
+the highest proximity score within the selected design's objective
+vector. Each image shows the jaws at the best sampled closing position
+for that pose. The workpiece is shown in gray and the two jaws in green
+and blue.
+
+\begin{figure}[H]
+    \centering
+    \begin{subfigure}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[
+            width=\linewidth,
+            height=0.20\textheight,
+            keepaspectratio
+        ]{fig/ch-validation/IPAIntermediatePlate_grasp1.png}
+        \caption{IPA Intermediate Plate; CMOPSO; grasp 2}
+        \label{fig:qualitative_pj_plate}
+    \end{subfigure}\hfill
+    \begin{subfigure}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[
+            width=\linewidth,
+            height=0.20\textheight,
+            keepaspectratio
+        ]{fig/ch-validation/knob_grasp_2.png}
+        \caption{Knob; NSGA-III; grasp 3}
+        \label{fig:qualitative_pj_knob}
+    \end{subfigure}
+
+    \par\medskip
+
+    \begin{subfigure}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[
+            width=\linewidth,
+            height=0.20\textheight,
+            keepaspectratio
+        ]{fig/ch-validation/Connecting_rod_grasp3.png}
+        \caption{Connecting rod; NSGA-III; grasp 4}
+        \label{fig:qualitative_pj_rod}
+    \end{subfigure}\hfill
+    \begin{subfigure}[t]{0.48\textwidth}
+        \centering
+        \includegraphics[
+            width=\linewidth,
+            height=0.20\textheight,
+            keepaspectratio
+        ]{fig/ch-validation/Bunny_grasp0.png}
+        \caption{Stanford Bunny; NSGA-II; grasp 1}
+        \label{fig:qualitative_pj_bunny}
+    \end{subfigure}
+
+    \caption{Selected parallel-jaw designs at the best sampled closing
+    position for the highest-scoring grasp pose of each design. Grasp
+    numbering starts at one, corresponding to the objective order
+    $k_1$ to $k_4$.}
+    \label{fig:qualitative_two_finger}
+\end{figure}
+
+The decision vector is
+$\mathbf{q}_{\mathrm{PJ}}=(h_1,h_2,h_3,h_4)$, with all contour heights in
+millimeters. The objective vector contains the four proximity scores
+$(k_1,k_2,k_3,k_4)$ in the configured grasp-pose order. The values
+below are reported in the natural maximization convention and are
+rounded to four decimal places.
+Table~\ref{tab:qualitative_pj_values} lists the decision variables,
+objective values, and displayed grasp for each selected design.
+
+\begin{table}[H]
+    \centering
+    \small
+    \setlength{\tabcolsep}{4pt}
+    \caption{Selected parallel-jaw designs and their objectives.}
+    \label{tab:qualitative_pj_values}
+    \resizebox{\linewidth}{!}{%
+    \begin{tabular}{@{}lccccccccc@{}}
+        \toprule
+        & \multicolumn{4}{c}{Decision variables}
+        & \multicolumn{4}{c}{Objectives} & \\
+        \cmidrule(lr){2-5}
+        \cmidrule(lr){6-9}
+        Workpiece
+        & $h_1$ [mm] & $h_2$ [mm] & $h_3$ [mm] & $h_4$ [mm]
+        & $k_1$ [$-$] & $k_2$ [$-$] & $k_3$ [$-$] & $k_4$ [$-$]
+        & Displayed grasp \\
+        \midrule
+        IPA Intermediate Plate
+            & 4.4589 & 4.7100 & 4.3851 & 3.2655
+            & 0.2945 & \pmb{0.4347} & 0.3860 & 0.2196 & 2 \\
+        Knob
+            & 1.0009 & 2.3001 & 4.5565 & 5.1579
+            & 0.0799 & 0.2215 & \pmb{0.2417} & 0.0602 & 3 \\
+        Connecting rod
+            & 2.1436 & 2.1080 & 2.2247 & 2.5990
+            & 0.2243 & 0.1923 & 0.1813 & \pmb{0.3796} & 4 \\
+        Stanford Bunny
+            & 1.0073 & 1.0914 & 1.0190 & 9.0097
+            & \pmb{0.1857} & 0.0391 & 0.0575 & 0.0016 & 1 \\
+        \bottomrule
+    \end{tabular}%
+    }
+\end{table}
+
+The objective vectors show that the proximity scores vary between the
+grasp poses of each selected design. The connecting-rod example, for
+instance, has its highest score at grasp 4, while the Bunny example
+has a substantially higher score at grasp 1 than at its other poses.
+
+The images illustrate the jaw geometry and workpiece placement for
+one pose per design. Because the displayed pose is the highest-scoring
+one for that design, it does not show how the same jaw fits at the
+other three poses. The images and proximity scores do not independently
+establish physical contact, grasp stability, or collision-free
+execution in a robot cell.
+
+% ============================================================================
+\section{Bayesian Optimization Results}
+\label{sec:results_bayesian}
+
+Bayesian optimization is examined in two stages: a minimal test on the
+parallel-jaw gripper, followed by a main attempt with a larger budget.
+
+\subsection{Minimal Test on the Parallel-Jaw Gripper}
+\label{subsec:results_bayesian_minimal}
+
+The minimal test uses a requested batch size of five and 50 batches,
+giving a maximum of 250 evaluations per workpiece. One run is completed
+for each workpiece, with 246 evaluations per run.
+
+Table~\ref{tab:pj_bayesian_minimal} reports the final archive HV and
+total runtime of each run.
+
+\begin{table}[H]
+    \centering
+    \renewcommand{\arraystretch}{1.4}
+    \setlength{\tabcolsep}{8pt}
+    \caption{Parallel-jaw Bayesian minimal-test results after
+    246 evaluations per workpiece ($n=1$).}
+    \label{tab:pj_bayesian_minimal}
+    \begin{tabular}{@{}lcc@{}}
+        \toprule
+        Workpiece
+        & Archive HV ($\times 10^{-2}$) [$-$]
+        & Runtime \\
+        \midrule
+        IPA Intermediate Plate & 7.5750 & \runtime{2766.427} \\
+        Knob                   & 1.4026 & \runtime{4896.931} \\
+        Connecting rod         & 2.0658 & \runtime{5150.296} \\
+        Stanford Bunny         & 0.2362 & \runtime{8804.457} \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \figslot{fig/ch-result/PJ_Results_New_hv_progression_including_Bayesian.png}
+    \caption{Cumulative archive hypervolume over evaluations for the
+    parallel-jaw gripper. Evolutionary curves show the mean across
+    $n=3$ runs, with shading indicating $\pm 1$ sample standard
+    deviation. The Bayesian curve represents one run per workpiece
+    and ends after 246 evaluations.}
+    \label{fig:bayesian_hv_progression}
+\end{figure}
+
+Figure~\ref{fig:bayesian_hv_progression} shows a rapid increase in
+Bayesian HV. At approximately 246 evaluations, the Bayesian curve
+appears above the evolutionary mean curves for each workpiece. This
+indicates faster early improvement in HV \emph{per evaluation}, although
+the Bayesian test has only one run per workpiece and does not establish
+run-to-run variability.
+
+The Bayesian model guides the selection of informative candidates, but
+model fitting and candidate selection also incur computational cost.
+
+\subsection{Main Attempt}
+\label{subsec:results_bayesian_main}
+
+The subsequent main attempt is carried out on both the grippers using the budget specified in
+Table~\ref{tab:budget_termination}: up to ten trials per batch over
+100 batches, giving a maximum of 1{,}000 evaluations per run. Four
+workpiece optimizations run in parallel. The attempt is stopped after
+more than 90~h, at approximately 450 trials per run, and produces no
+final result files.
+
+Together, the minimal test and interrupted main attempt suggest that
+Bayesian optimization offers no practical advantage for the
+investigated setup, despite its rapid early HV improvement per
+evaluation. This evaluation efficiency may be more beneficial for
+problems with significantly higher evaluation costs.

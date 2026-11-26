@@ -1,0 +1,1563 @@
+% ============================================================================
+% Implementation chapter
+% Required in the main preamble:
+% \usepackage{tikz}
+% \usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+% \usepackage{graphicx}
+% ============================================================================
+
+This chapter describes the software implementation used to optimize the two gripper
+designs. Section~\ref{sec:gripper_optimization_framework} describes the shared software
+architecture, algorithm configuration, evaluation interfaces, monitoring, and
+result processing. Sections~\ref{sec:multi_sc_gripper_optimization}
+and~\ref{sec:two_finger_gripper_optimization} describe the respective geometry
+and grasp-evaluation implementations.
+
+% ============================================================================
+\section{Implementation of the Common Gripper Optimization Framework}
+\label{sec:gripper_optimization_framework}
+
+\subsection{Software Architecture and Responsibilities}
+\label{sec:optimization_framework_sc}
+\label{sec:two_finger_framework}
+
+The implementation separates candidate generation from gripper evaluation.
+The optimizer selects a decision vector and passes it through an evaluation
+client to the service associated with the chosen gripper problem. The service
+reconstructs the design, performs the domain-specific evaluation, and returns
+an ordered objective vector.
+
+The shared base class, \texttt{BaseOptimization}, provides the problem
+configuration, variable definitions, optimization direction, and evaluation
+client. Two specialized classes implement the optimization approaches:
+\begin{itemize}
+    \item \texttt{EvolutionaryOptimizationProblem} connects the evaluation
+          service to \texttt{pymoo}, using its interface for evaluating
+          individual candidates;
+    \item \texttt{BayesianOptimization} manages an \texttt{Ax} experiment and registers
+          completed candidate evaluations as trials.
+\end{itemize}
+Here, a trial is an Ax record containing a candidate design and its evaluation
+results. The evaluation client is represented by the
+\texttt{EvaluationClient} class.
+
+The evolutionary implementation uses a monitoring component, \texttt{HVCallback}, which records current-population hypervolume, optional
+cumulative-archive hypervolume (HV), and the evaluation count after optimizer updates. The cumulative archive is optional, as its use can significantly
+increase computational time, particularly in optimization problems with a higher number of objectives. The Bayesian implementation uses
+\texttt{HypervolumeTracker}, which stores completed observations for cumulative hypervolume calculation. Both components monitor search progress
+without changing candidate generation or terminating a run.
+
+
+\begin{figure}[H]
+    \centering
+\resizebox{0.98\linewidth}{!}{%
+\begin{tikzpicture}[
+    cls/.style={
+        draw, rounded corners=1pt, align=left,
+        text width=4.4cm, font=\small, inner sep=7pt
+        },
+        inherit/.style={-{Triangle[open,length=3mm,width=3mm]}, thick},
+        dependency/.style={-{Latex}, dashed},
+        association/.style={-{Latex}}
+        ]
+        \node[cls] (base) at (0,0) {
+            \textbf{BaseOptimization}\\
+            \rule{4.2cm}{0.3pt}\\
+            problem configuration\\
+            ordered variable definitions\\
+            optimization direction\\
+            evaluation client
+            };
+            \node[cls] (ea) at (-3.1,-3.2) {
+                \textbf{EvolutionaryOptimization
+                Problem}\\
+                \rule{4.2cm}{0.3pt}\\
+                \_evaluate()\\
+                get\_default\_algorithm()\\
+                optimize()
+                };
+                \node[cls] (bo) at (3.1,-3.2) {
+                    \textbf{BayesianOptimization}\\
+                    \rule{4.2cm}{0.3pt}\\
+                    \_build\_params()\\
+                    \_evaluate()\\
+                    optimize()
+                    };
+\node[cls] (client) at (7,0) {
+    \textbf{EvaluationClient}\\
+    \rule{4.2cm}{0.3pt}\\
+    fetch\_evaluation(request)\\
+    sends EvaluationRequest\\
+    returns objective vector
+    };
+    \node[cls] (callback) at (-3.1,-6.2) {
+        \textbf{HVCallback}\\
+        \rule{4.2cm}{0.3pt}\\
+        current-population HV\\
+    cumulative-archive HV\\
+    evaluation counter
+    };
+    \node[cls] (tracker) at (3.1,-6.2) {
+        \textbf{HypervolumeTracker}\\
+        \rule{4.2cm}{0.3pt}\\
+        completed observations\\
+        cumulative HV progression
+        };
+
+        \draw[inherit] (ea.north) -- (base.south west);
+        \draw[inherit] (bo.north) -- (base.south east);
+        \draw[association] (base.east) --
+    node[above,font=\small]{uses} (client.west);
+\draw[dependency] (ea.south) --
+    node[right,font=\small]{uses} (callback.north);
+    \draw[dependency] (bo.south) --
+    node[right,font=\small]{uses} (tracker.north);
+\end{tikzpicture}%
+}
+\caption{Simplified UML class diagram of the common optimization framework.}
+\label{fig:common_class_diagram}
+\end{figure}
+
+Figure~\ref{fig:common_class_diagram} summarizes the principal relationships.
+The evolutionary class additionally implements pymoo's \texttt{ElementwiseProblem} and
+the Bayesian class delegates candidate generation to the \texttt{Ax Client}.
+The diagram shows application-level responsibilities rather than every method
+or internal dependency of the external libraries.
+
+The evaluation client sends the ordered decision vector to the
+appropriate evaluation service, which returns an objective vector.
+For the maximization problems considered here, the evolutionary
+implementation negates the returned values to use the minimization
+convention of \texttt{pymoo}, whereas the Bayesian implementation
+reports them unchanged to Ax.
+
+\subsection{Configuration, Budgets, and Termination}
+\label{sec:two_finger_termination}
+
+Each optimization request specifies the workpiece, gripper problem, ordered
+variables and bounds, objective count, optimization method, and evaluation
+endpoint. Variable order is preserved when constructing the evaluation
+request, and returned objective values are interpreted in their configured
+order.
+
+Table~\ref{tab:budget_termination} summarizes the evaluation budgets and
+termination criteria for both optimization problems.
+
+Evolutionary runs use a population size of 100 and stop
+once the configured number of objective evaluations (\texttt{n\_evals}) is
+reached: 20,000 for the suction cup and 10,000 for the two-finger gripper.
+The nominal budgeting basis is population size $\times$ generations (200 and
+100 generations, respectively), but the generation count is not an
+independent stopping criterion. Design-space tolerances, objective-space
+tolerances, and hypervolume (HV) stagnation are likewise not used.
+Consequently, the budget does not depend on how an algorithm defines a
+generation or how many offspring it evaluates in one update. The evaluation
+counts were capped separately for each gripper because computing the
+cumulative HV in the higher-dimensional objective space adds considerable
+computational overhead.
+
+Bayesian runs request up to 10 trials per
+candidate-generation batch and end after 100 batches (\texttt{num\_batches}),
+which is stored in the existing generation-count setting. The maximum budget
+is therefore 1,000 evaluations. Because Ax may return fewer trials than
+requested, and no additional trials are requested to compensate, this value is
+an upper bound on the number of evaluations actually completed. The limit of
+100 batches was chosen because model-based candidate generation becomes
+increasingly time-consuming as observations accumulate, particularly beyond
+approximately 80 batches in the observed trial runs.
+
+The two approaches share the evaluation pipeline but not the same total
+evaluation budget. In both cases, the budget is a computational-cost choice,
+not a convergence criterion. Progress is compared at common evaluation counts
+where available, and final results are interpreted together with their
+respective budgets and wall-clock times.
+
+\begin{table}[H]
+    \centering
+    \small
+    \setlength{\tabcolsep}{4pt}
+    \caption{Evaluation budgets and termination settings.}
+    \label{tab:budget_termination}
+    \begin{tabularx}{\linewidth}{@{}ll *{3}{>{\centering\arraybackslash}X} l@{}}
+        \toprule
+        Problem & Algorithm & Pop./batch size & Gen./batches
+                & Max.\ evals & Termination \\
+        \midrule
+        \multirow{2}{*}{Suction cup}
+            & Evolutionary & 100 & 200 & 20,000    & \texttt{n\_evals} \\
+            & Bayesian     & 10  & 100  & $\le 1,000$ & \texttt{num\_batches} \\
+        \midrule
+        \multirow{2}{*}{Two-finger}
+            & Evolutionary & 100 & 100 & 10,000    & \texttt{n\_evals} \\
+            & Bayesian     & 10  & 100  & $\le 1,000$ & \texttt{num\_batches} \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\subsection{Computing Environment}
+\label{sec:computing_environment}
+
+The experiments were run on four PCs (Table~\ref{tab:hardware}) under Ubuntu
+Linux (24.04 on PCs 1, 2 and 4; 22.04 on PC 3). The software was implemented in
+Python 3.12 with the packages listed in Table~\ref{tab:software}. Because the
+GPUs differ, wall-clock times are indicative only.
+
+\begin{table}[htbp]
+\centering
+\caption{Hardware used for the experiments.}
+\label{tab:hardware}
+\begin{tabular}{@{}clllc@{}}
+\toprule
+\textbf{PC} & \textbf{CPU} & \textbf{GPU used} & \textbf{GPU memory} & \textbf{RAM} \\
+\midrule
+1 & Intel Core i9-14900K  & 1$\times$ RTX 5090     & 32 GB      & 64 GB  \\
+2 & Intel Core i9-10980XE & 1$\times$ RTX 3060 Ti  & 8 GB       & 64 GB  \\
+3 & 2$\times$ Intel Xeon E5-2698 v4 & 2$\times$ Tesla V100 & 32 GB each & 512 GB \\
+4 & Intel Core i9-13900K  & 1$\times$ RTX 3090 Ti  & 24 GB      & 64 GB  \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Software packages and versions.}
+\label{tab:software}
+\begin{tabular}{@{}lllr@{}}
+\toprule
+\textbf{Package} & \textbf{Version} & \textbf{Package} & \textbf{Version} \\
+\midrule
+pymoo        & 0.6.1.6 & CadQuery & 2.8.0  \\
+Ax (ax-platform) & 1.3.1 & Open3D   & 0.19.0 \\
+PyTorch      & 2.13.0  & NumPy    & 2.4.4  \\
+FastAPI      & 0.136.1 & trimesh  & 4.12.2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+\subsection{Evolutionary Algorithm Setup}
+\label{sec:two_finger_initialization}
+
+NSGA-II, NSGA-III, CMOPSO, and SMS-EMOA use a population size of
+\(P=100\). For MOEA/D, the population size is determined by the number
+of reference directions. Therefore, the \texttt{energy} method with
+\texttt{n\_points} \(=P\) is used regardless of objective count.
+Its neighborhood size is also set to \(P\), covering the complete
+population.
+
+For NSGA-III with three objectives, \texttt{das-dennis} is used with
+\texttt{n\_partitions} \(=P-1=99\). This produces 5,050 reference
+directions, while the population size remains separately set to 100.
+For four or more objectives, \texttt{energy} with
+\texttt{n\_points} \(=P\) is used instead.
+
+The \texttt{energy} method keeps the direction count fixed at 100,
+avoiding the rapid combinatorial growth of Das--Dennis directions
+with increasing objective count. For MOEA/D, this also prevents an
+unintended increase in population size.
+
+\subsection{Bayesian Algorithm Setup}
+
+The Bayesian implementation creates an Ax experiment and registers the four
+continuous decision variables as floating-point ranges with their configured
+bounds.
+
+Objectives are numbered sequentially, following the order of the vector
+returned by the evaluation service. All gripper objectives are configured
+for maximization.
+
+The application does not specify a custom generation strategy, Sobol sample
+count, surrogate model, kernel, or acquisition function. Ax manages
+initialization and the transition to its modular BoTorch model using its
+defaults. These settings are therefore not presented as manually chosen
+experimental hyperparameters. The workflow diagram (Figure~\ref{fig:optimization_overview}) denotes the default
+initialization and model-based stages as Sobol and MBM (modular BoTorch model), respectively.
+
+For each of the 100 batches, the implementation requests up to ten new
+candidate trials from Ax. The returned candidates are evaluated one at a time,
+and each trial is immediately marked as completed with its observed objective
+values. The next batch is requested only after the current batch has been
+processed. Batch size therefore controls candidate requests, not concurrent
+evaluation.
+
+% \subsection{Evaluation Interface and Objective Handling}
+% \label{sec:objective_direction_conventions}
+% \label{sec:two_finger_optimization_loop}
+
+% \begin{figure}[H]
+% \centering
+% \resizebox{0.98\linewidth}{!}{%
+% \begin{tikzpicture}[
+%     participant/.style={
+%         draw, fill=gray!10, align=center,
+%         minimum width=3cm, minimum height=0.8cm,
+%         font=\small
+%     },
+%     message/.style={-{Latex}, thick},
+%     reply/.style={-{Latex}, dashed},
+%     note/.style={font=\small, align=center},
+%     message label/.style={
+%         note, text width=3.7cm
+%     }
+% ]
+% \node[participant] (opt) at (0,0) {Optimizer};
+% \node[participant] (client) at (4,0) {EvaluationClient};
+% \node[participant] (server) at (8,0) {Evaluation service};
+
+% \foreach \x in {0,4,8}
+%     \draw[dashed,gray] (\x,-0.4) -- (\x,-6.6);
+
+% \draw[message] (0,-1.1) --
+%     node[above,message label]
+%     {\texttt{EvaluationRequest(X)}} (4,-1.1);
+% \draw[message] (4,-2.1) --
+%     node[above,message label]
+%     {send reduced design vector} (8,-2.1);
+
+% \node[note,anchor=west,text width=3.3cm] at (8.2,-3.2)
+%     {reconstruct geometry\\evaluate grasps\\assemble KPIs};
+
+% \draw[reply] (8,-4.3) --
+%     node[above,message label]
+%     {non-negative objective vector} (4,-4.3);
+% \draw[reply] (4,-5.2) --
+%     node[above,message label]
+%     {return observations} (0,-5.2);
+
+% \node[note,anchor=west,text width=4cm] at (0.2,-6.1)
+%     {EA: negate for \texttt{pymoo}\\
+%      BO: complete Ax trial unchanged};
+% \end{tikzpicture}%
+% }
+% \caption{Sequence of one candidate evaluation. The optimizer waits for the
+% returned objective vector before evaluating the next candidate.
+% The request notation \texttt{X} denotes the ordered decision vector;
+% EA and BO denote evolutionary and Bayesian optimization, respectively.}
+% \label{fig:evaluation_sequence}
+% \end{figure}
+
+% Figure~\ref{fig:evaluation_sequence} illustrates the evaluation of a single candidate design. The optimizer submits the ordered decision vector
+% \texttt{X} through the \texttt{EvaluationClient} to the evaluation service, which reconstructs the geometry, evaluates the grasps, and assembles the
+% key performance indicators (KPIs) explained in Sections~\ref{sec:multi_sc_objective_evaluation} and \ref{sec:two_finger_objective_evaluation}. The resulting
+% non-negative objective vector is returned to the optimizer. Evolutionary optimization (EA) negates these values to accommodate the minimization
+% convention of \texttt{pymoo}, whereas Bayesian optimization (BO) reports them unchanged to Ax. The optimizer waits for the evaluation result before
+% proceeding
+% to the next candidate.
+
+\subsection{Hypervolume Monitoring}
+\label{sec:two_finger_monitoring}
+
+Cumulative hypervolume is used to monitor the best-so-far coverage of
+the objective space. It is calculated using \texttt{pymoo}'s indicator
+implementation. The reference point has a value of $-0.1$ in every
+objective dimension in the natural maximization convention. It is
+chosen to be worse than the worst possible value of each objective.
+The indicator uses the minimization convention internally; the
+corresponding reference point is therefore $0.1$ in each dimension.
+
+For evolutionary optimization, feasible population and offspring
+objective vectors are merged into a persistent non-dominated archive
+after each optimizer update. The archive hypervolume and cumulative
+evaluation count are recorded at each update.
+
+For Bayesian optimization, the tracker stores the objective vector of
+each completed trial. During result serialization, cumulative
+hypervolume is calculated for successively longer prefixes of the
+observation history, giving one value per completed evaluation.
+
+With a fixed reference point, cumulative hypervolume is non-decreasing
+apart from numerical round-off. Comparisons within a given workpiece
+problem use the same reference point and objective scaling.
+
+\subsection{Result Storage and Repeated-Run Evaluation}
+\label{sec:common_output}
+
+The experimental protocol specifies five independent runs per
+algorithm and workpiece for the suction-cup gripper and three for
+the parallel-jaw gripper.
+
+Each run produces a JSON-compatible result containing:
+\begin{itemize}
+    \item problem and optimization metadata
+    \item the available algorithm-configuration information
+    \item returned non-dominated decision vectors and objective values
+    \item hypervolume progression
+    \item total optimization wall-clock time
+\end{itemize}
+
+For evolutionary optimization, the returned frontier is the
+non-dominated set at termination. It differs from the monitoring
+component's cumulative archive, whose final hypervolume may be higher.
+The complete archive is not stored. For Bayesian optimization, Ax
+identifies the Pareto-frontier trials; their stored observations are
+used where available, otherwise the metric means returned by Ax are used.
+
+Because the true Pareto front is unknown, IGD+ is calculated against
+an empirical non-dominated reference set assembled from the final
+solutions of the compared evolutionary runs for the same
+gripper--workpiece problem.
+
+\subsection{Summary of the Optimization Workflow}
+
+\begin{figure}[H]
+\centering
+\begin{adjustbox}{
+    max width=\linewidth,
+    max totalheight=0.80\textheight
+}
+
+\begin{tikzpicture}[
+    terminal/.style={
+        draw,
+        ellipse,
+        minimum width=2cm,
+        minimum height=0.7cm,
+        align=center,
+        font=\small
+    },
+    process/.style={
+        draw,
+        rounded corners=2pt,
+        minimum width=4.1cm,
+        minimum height=1cm,
+        inner sep=5pt,
+        align=center,
+        font=\small
+    },
+    decision/.style={
+        draw,
+        diamond,
+        aspect=2.3,
+        inner sep=2pt,
+        align=center,
+        font=\small
+    },
+    apibox/.style={
+        draw,
+        rounded corners=2pt,
+        fill=gray!10,
+        minimum width=2.7cm,
+        minimum height=1.2cm,
+        inner sep=5pt,
+        align=center,
+        font=\small
+    },
+    flow/.style={
+        -{Latex[length=2mm]},
+        thick
+    },
+    apilink/.style={
+        {Latex[length=2mm]}-{Latex[length=2mm]},
+        dashed,
+        thick
+    },
+    flowlabel/.style={
+        font=\small,
+        fill=white,
+        inner sep=2pt
+    }
+]
+
+% ---------- Common ----------
+\node[terminal] (start) at (0,0)
+    {Start};
+
+\node[process] (cfg) at (0,-1.3)
+    {Load configuration};
+
+\node[decision] (method) at (0,-2.8)
+    {Method?};
+
+% ---------- Initialization ----------
+\node[process] (eainit) at (-5.6,-4.5)
+    {Initialize evolutionary\\algorithm};
+
+\node[process] (boinit) at (5.6,-4.5)
+    {Configure Ax experiment};
+
+% ---------- Candidate generation ----------
+\node[process] (eagen) at (-5.6,-6.2)
+    {Generate initial population\\or offspring};
+
+\node[process] (bogen) at (5.6,-6.2)
+    {Request candidate batch\\
+     {\scriptsize Sobol or model-based generation}};
+
+% ---------- Evaluation ----------
+\node[process] (eaeval) at (-5.6,-7.9)
+    {Evaluate candidates and\\update population};
+
+\node[apibox] (api) at (0,-7.9)
+    {\textbf{External evaluation API}\\
+     {\scriptsize Gripper-specific evaluation}};
+
+\node[process] (boeval) at (5.6,-7.9)
+    {Evaluate and complete trials\\sequentially};
+
+% ---------- Hypervolume monitoring ----------
+\node[process] (eahv) at (-5.6,-9.7)
+    {Record current-population HV\\
+     and cumulative HV\\
+     after optimizer updates};
+
+\node[process] (bohv) at (5.6,-9.7)
+    {Store observations for\\cumulative HV};
+
+% ---------- Termination ----------
+\node[decision] (eaterm) at (-5.6,-12.0)
+    {Evaluation\\budget\\reached?};
+
+\node[decision] (boterm) at (5.6,-12.0)
+    {All batches\\processed?};
+
+% ---------- Output ----------
+\node[process, fill=gray!10] (out) at (0,-14.2)
+    {Output: approximate Pareto frontier,\\
+     objective values, HV progression,\\
+     and wall-clock time};
+
+\node[terminal] (end) at (0,-15.8)
+    {End};
+
+% ---------- Common arrows ----------
+\draw[flow] (start) -- (cfg);
+\draw[flow] (cfg) -- (method);
+
+\draw[flow] (method.west) -|
+    node[flowlabel, above, pos=0.25] {Evolutionary}
+    (eainit.north);
+
+\draw[flow] (method.east) -|
+    node[flowlabel, above, pos=0.25] {Bayesian}
+    (boinit.north);
+
+% ---------- Evolutionary arrows ----------
+\draw[flow] (eainit) -- (eagen);
+\draw[flow] (eagen) -- (eaeval);
+\draw[flow] (eaeval) -- (eahv);
+\draw[flow] (eahv) -- (eaterm);
+
+% Return to candidate generation
+\draw[flow] (eaterm.west) --
+    node[flowlabel, above] {No}
+    (-8.7,-12.0) |- (eagen.west);
+
+% Proceed to output
+\draw[flow] (eaterm.south) --
+    node[flowlabel, left] {Yes}
+    (-5.6,-14.2) -- (out.west);
+
+% ---------- Bayesian arrows ----------
+\draw[flow] (boinit) -- (bogen);
+\draw[flow] (bogen) -- (boeval);
+\draw[flow] (boeval) -- (bohv);
+\draw[flow] (bohv) -- (boterm);
+
+% Request another batch
+\draw[flow] (boterm.east) --
+    node[flowlabel, above] {No}
+    (8.7,-12.0) |- (bogen.east);
+
+% Proceed to output
+\draw[flow] (boterm.south) --
+    node[flowlabel, right] {Yes}
+    (5.6,-14.2) -- (out.east);
+
+% ---------- Shared API links ----------
+\draw[apilink] (eaeval.east) -- (api.west);
+\draw[apilink] (boeval.west) -- (api.east);
+
+% ---------- End ----------
+\draw[flow] (out) -- (end);
+
+\end{tikzpicture}
+\end{adjustbox}
+
+\caption{Overview of the evolutionary (\texttt{pymoo}) and Bayesian
+(\texttt{Ax}/\texttt{BoTorch}) optimization workflows.}
+\label{fig:optimization_overview}
+\end{figure}
+
+Figure~\ref{fig:optimization_overview} illustrates the general optimization workflow described in this section, encompassing configuration, evaluation, monitoring,
+termination, and result storage. Both optimization branches rely on the same problem-specific evaluation service but operate with different evaluation
+budgets. Dashed arrows indicate requests sent to and responses received from the shared evaluation API.
+
+
+% ============================================================================
+\section{Implementation of Multi-Suction Cup Gripper Optimization}
+\label{sec:multi_sc_gripper_optimization}
+
+\subsection{Decision Variables and Bounds for Multi-Suction Cup Gripper}
+\label{sec:multi_sc_decision_variables}
+
+The optimization is performed over the reduced decision vector and
+all four variables are continuous.
+
+The decision variables and their configured bounds are summarized in
+Table~\ref{tab:multi_sc_variables}. For a suction-cup diameter of
+$0.01\,\mathrm{m}$ (adopted from the suction-cup configuration
+employed in the bin-picking demonstration conducted by Fraunhofer IPA),
+the configured lower radial bound is
+$0.005\,\mathrm{m}$ for all workpieces and is calculated using
+Eq.~\ref{eq:r_min} and rounded down to allow the search to start exploring from
+a slightly smaller radius. The upper radial bound depends on
+the workpiece. All angular variables use the interval $[0,2\pi)$.
+
+\begin{table}[htbp]
+\centering
+\caption{Decision variables and configured bounds for multi-suction-cup
+gripper optimization with a suction-cup diameter of $0.01\,\mathrm{m}$.}
+\label{tab:multi_sc_variables}
+\begin{tabular}{@{}llccc@{}}
+\toprule
+\textbf{Variable} & \textbf{Workpiece} & \textbf{Unit}
+& \textbf{Lower bound} & \textbf{Upper bound} \\
+\midrule
+$r$        & Bunny                & m   & 0.005 & 0.048 \\
+$r$        & IPAIntermediatePlate & m   & 0.005 & 0.041 \\
+$r$        & IPAConnectingRod     & m   & 0.005 & 0.033 \\
+$r$        & MCBA\_Knob           & m   & 0.005 & 0.031 \\
+\midrule
+$\alpha_1$ & All workpieces       & rad & 0     & $2\pi$ \\
+$\alpha_2$ & All workpieces       & rad & 0     & $2\pi$ \\
+$\alpha_3$ & All workpieces       & rad & 0     & $2\pi$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The radial search interval is expressed in
+Eq.~\ref{eq:sc_radial_interval}:
+\begin{equation}
+    \label{eq:sc_radial_interval}
+    r \in [r_{\min},r_{\max}].
+\end{equation}
+The radial bounds are determined separately for each workpiece.
+The workpiece is oriented such that its longest dimension lies in the
+horizontal plane, the horizontal bounding box is centered at
+$(x,y)=(0,0)$, and the base of the workpiece is placed at $z=0$.
+This establishes a consistent coordinate system for defining the
+gripper-design bounds. The upper radial bound is determined from the horizontal bounding-box
+limits of the workpiece, as given in Eq.~\ref{eq:sc_r_max}:
+
+\begin{equation}
+    \label{eq:sc_r_max}
+    \begin{gathered}
+        r_{\max}
+        =
+        \min
+        \left\{
+            |X_{\min}|,\,
+            |X_{\max}|,\,
+            |Y_{\min}|,\,
+            |Y_{\max}|
+        \right\},
+        \\[4pt]
+        X_{\min},\, X_{\max},\, Y_{\min},\, Y_{\max} \in \mathbb{R},
+        \\[2pt]
+        X_{\min} \le X_{\max},
+        \quad
+        Y_{\min} \le Y_{\max},
+        \\[2pt]
+        r_{\max} \in \left\{ r \in \mathbb{R} \mid r \ge 0 \right\}.
+    \end{gathered}
+\end{equation}
+
+The geometric definition of the lower radial bound is based on the
+suction-cup radius $r_{\mathrm{cup}}$:
+\begin{equation}
+    \label{eq:r_min}
+    \begin{gathered}
+        r_{\min}
+        =
+        \frac{2\sqrt{3}}{3}\,
+        r_{\mathrm{cup}},
+        \\[4pt]
+        r_{\mathrm{cup}},\, r_{\min}
+        \in
+        \left\{ r \in \mathbb{R} \mid r \ge 0 \right\}.
+    \end{gathered}
+\end{equation}
+This lower bound corresponds to the circumradius of an equilateral
+triangle with side length $2r_{\mathrm{cup}}$, i.e.\ the configuration
+in which neighboring cups just touch.
+
+All optimization methods generate candidate values within these bounds.
+In the evolutionary algorithms, the initial population is obtained by
+random sampling and subsequently modified through the operators of the
+selected algorithm. In Bayesian optimization, Ax first evaluates the
+center of the search space and then uses Sobol sampling to generate an
+initial space-filling design. After sufficient initialization data have
+been collected, Ax transitions to model-based Bayesian optimization.
+
+\nomenclature{$r$}{Common radial distance of the suction-cup centers from the gripper origin}
+\nomenclature{$\alpha_i$}{Angular position of suction cup $i$, $i=1,2,3$}
+\nomenclature{$r_{\min}$}{Lower radial bound for suction-cup placement}
+\nomenclature{$r_{\max}$}{Upper radial bound for suction-cup placement}
+\nomenclature{$r_{\mathrm{cup}}$}{Suction-cup radius}
+
+\subsection{Evaluation of Multi-Suction Cup Gripper}
+\label{sec:multi_sc_api_evaluation}
+
+Each candidate is sent to the external evaluation API as the reduced
+decision vector $\mathbf{q}_{\mathrm{SC}}=[r,\alpha_1,\alpha_2,\alpha_3]$.
+The server maps this vector to the Cartesian cup configuration
+$\mathbf{P}=\Phi(\mathbf{q}_{\mathrm{SC}})$, where $\Phi(\cdot)$ denotes the
+transformation described in
+Section~\ref{subsubsec:suction_cup_representation}. It then generates
+and filters grasps and returns the objectives defined in
+Section~\ref{sec:multi_sc_objective_evaluation}.
+
+Algorithm~\ref{alg:multi_sc_api_evaluation} summarizes one evaluation request.
+
+\begin{algorithm}[H]
+\caption{API evaluation of a multi-suction cup gripper candidate}
+\label{alg:multi_sc_api_evaluation}
+\begin{algorithmic}[1]
+\Require Candidate $\mathbf{q}_{\mathrm{SC}}$, fixed coordinate $z_0$,
+         and configured workpiece
+\Ensure Objective vector $\mathbf{f}(\mathbf{q}_{\mathrm{SC}})$
+\State Send $\mathbf{q}_{\mathrm{SC}}$ to the evaluation API
+\For{$i=1,2,3$}
+    \State Construct cup position
+           $\mathbf{p}_i =
+           \left(r\cos(\alpha_i),\,r\sin(\alpha_i),\,z_0\right)$
+\EndFor
+\State Assemble the Cartesian configuration
+       $\mathbf{P}=\Phi(\mathbf{q}_{\mathrm{SC}})$ from the cup positions
+\State Generate suction grasp candidates for $\mathbf{P}$
+\State Retain grasps that pass seal-formation and collision checks
+\State Cluster the retained grasps
+\State Compute $D$, $\hat{n}_{\mathrm{g}}$, and $\hat{A}$
+\State Return $\mathbf{f}(\mathbf{q}_{\mathrm{SC}})
+       = [D,\hat{n}_{\mathrm{g}},\hat{A}]$
+       to the selected optimization framework
+\end{algorithmic}
+\end{algorithm}
+
+\subsubsection{Grasp Evaluation}
+\label{sec:grasp_eval_sc}
+
+The evaluation service constructs the Cartesian gripper configuration
+$\mathbf{P}=[\mathbf{p}_1,\mathbf{p}_2,\mathbf{p}_3]$ from the received
+decision vector and computes the initial grasp candidates, performs collision checks using a gripper collider
+model, and clusters the valid grasps through the following procedure:
+
+\subsubsection{Candidate Grasp Generation and Feasibility Filtering}
+
+    Suction grasp candidates are generated using a method developed by Fraunhofer IPA, following the procedure described in~\cite{Kleeberger}. A total of
+    1,000 points are uniformly sampled across the surface of the workpiece to obtain a sufficiently dense spatial distribution of potential grasp
+    locations. Each sampled point defines a candidate grasp characterized by its position and the corresponding local surface normal. The surface normal
+    determines the approach direction of the suction cup.
+
+    In the original method, each suction grasp candidate is tested for feasible seal formation using
+    a quasi-static spring model of a suction cup, as introduced in~\cite{SC_quasi_static}. If the
+    grasp point is considered feasible, the candidate is further tested with a gripper collider
+    model for collisions between the gripper and the object.
+
+    In this thesis, the method is extended to a gripper with three suction cups. For each candidate gripper pose, the seal-formation test is
+    performed for all three suction cup contact positions $\mathbf{p}_1$, $\mathbf{p}_2$, and $\mathbf{p}_3$. A candidate is considered feasible only
+    if all three suction cups form a sufficient seal. Each feasible candidate is subsequently subjected to a geometric collision check: the gripper
+    geometry is represented by a sampled point set, transformed into the workpiece frame by the candidate pose, and tested for proximity against the
+    workpiece point cloud. A candidate is rejected if any transformed gripper point lies closer than the clearance threshold of $\delta_{\mathrm{clr}} =
+    0.5\,\text{mm}$ (adopted from the bin-picking demonstration conducted by Fraunhofer IPA) to any workpiece point. The candidates that pass both the
+    seal-formation and the collision checks form the set of valid grasps $\mathcal{H}_{\mathrm{valid}}$, which is the input to the subsequent
+    clustering step.
+
+\subsubsection{Clustering of Valid Grasps}
+
+    The set $\mathcal{H}_{\mathrm{valid}}$ typically contains many grasps that are nearly identical
+    in position and orientation. If the number of valid grasps
+    $n_{\mathrm{v}} = |\mathcal{H}_{\mathrm{valid}}|$ exceeds the clustering budget
+    $K_{\mathrm{clst}} = 15$, the grasps are clustered using the greedy farthest-point sampling
+    (FPS) algorithm of~\cite{gonzalez1985clustering}, which iteratively selects the grasp with the
+    largest minimum distance to the already selected representatives. Otherwise, all valid grasps are
+    retained. The value of $K_{\mathrm{clst}} = 15$ is selected to strike a balance between computational cost and obtaining a sufficiently large
+    number of candidate grasps for meaningful diversity calculations.
+
+    Since grasp poses combine a translational and a rotational component, the sampling operates on a
+    combined pose metric in which the Euclidean distance between the grasp positions
+    $\mathbf{x}_i \in \mathbb{R}^3$ is normalized by the diagonal extent of the axis-aligned
+    bounding box of all candidates, and the difference between the orientations
+    $\mathbf{R}_i \in SO(3)$ is measured as the geodesic angle normalized by $\pi$.
+    With the resulting normalized terms \(\hat{\rho}_{\mathrm{pos}}\) and
+    \(\hat{\rho}_{\mathrm{ori}}\) and an orientation weight \(w \in [0,1]\),
+    the combined pose metric $\rho_w$ is defined in Eq.~\ref{eq:combined-metric}:
+    \begin{equation}
+        \label{eq:combined-metric}
+        \begin{gathered}
+            \rho_w(i,j) =
+            (1 - w)\,\hat{\rho}_{\mathrm{pos}}(i,j) + w\,\hat{\rho}_{\mathrm{ori}}(i,j),
+            \\[4pt]
+            w \in \left\{ r \in \mathbb{R} \mid 0 \le r \le 1 \right\},
+            \\[2pt]
+            \hat{\rho}_{\mathrm{pos}}(i,j),\,
+            \hat{\rho}_{\mathrm{ori}}(i,j),\,
+            \rho_w(i,j) \in \left\{ r \in \mathbb{R} \mid 0 \le r \le 1 \right\},
+            \quad
+            \forall\, i,j \in \{1,\ldots,n_{\mathrm{v}}\}
+        \end{gathered}
+    \end{equation}
+    A value of \(w = 0\) corresponds to purely position-based sampling,
+    whereas \(w = 1\) corresponds to purely orientation-based sampling. Here $w = 0.35$ is chosen to balance
+    positional and orientational differences, with a greater emphasis on positional variation. All distances are evaluated on the GPU, which keeps the
+    selection tractable for large candidate sets.
+
+    The final number of representatives $K^{*}$ is not predefined but obtained from an elbow
+    criterion on the covering radius recorded during sampling: selection stops as soon as the
+    relative coverage gain of an additional representative falls below $\tau = 0.05$, bounded from
+    above by $K_{\mathrm{clst}}$. The resulting subset
+    $\mathcal{H}_{\mathrm{clst}} \subseteq \mathcal{H}_{\mathrm{valid}}$ with
+    $|\mathcal{H}_{\mathrm{clst}}| = K^{*}$ is passed on to the diversity evaluation.
+
+    \nomenclature{$n_{\mathrm{v}}$}{Number of valid grasps before clustering}
+
+    \nomenclature{$\mathcal{H}_{\mathrm{valid}}$}{Set of grasps that pass the feasibility checks}
+
+    \nomenclature{$\mathcal{H}_{\mathrm{clst}}$}{Set of grasp representatives retained when clustering is performed}
+    \nomenclature{$K_{\mathrm{clst}}$}{Maximum number of grasp representatives retained after clustering}
+
+
+\subsection{Objective Evaluation of Multi-Suction Cup Gripper}
+\label{sec:multi_sc_objective_evaluation}
+
+After grasp evaluation, each candidate layout is assigned the natural
+objective vector given in Eq.~\ref{eq:sc_objective_vector}:
+
+\begin{equation}
+    \label{eq:sc_objective_vector}
+    \mathbf{f}(\mathbf{q}_{\mathrm{SC}})
+    =
+    \left[
+        D(\mathbf{P}),\;
+        \hat{n}_{\mathrm{g}}(\mathbf{P}),\;
+        \hat{A}(\mathbf{P})
+    \right],
+    \qquad
+    \mathbf{P}=\Phi(\mathbf{q}_{\mathrm{SC}}).
+\end{equation}
+
+The three objectives are calculated as follows:
+\subsubsection{Diversity Metric Calculation ($D(\mathbf{P}$))}
+
+The diversity score combines spatial and rotational diversity, as
+defined in Eq.~\ref{eq:grasp_diversity}:
+\begin{equation}
+    \label{eq:grasp_diversity}
+    \begin{gathered}
+        \begin{aligned}
+            && D &=
+            \begin{cases}
+                0, & n_{\mathrm{g}} < 2,\\[2pt]
+                \operatorname{clip}_{[0,1]}
+                \!\left(
+                    \lambda D_{\mathrm{pos}}
+                    + (1-\lambda) D_{\mathrm{rot}}
+                \right), & n_{\mathrm{g}} \geq 2,
+            \end{cases}
+            \\[6pt]
+            \text{where} &&
+            \\
+            && D_{\mathrm{pos}}
+            &=
+            (1-\beta_{\mathrm{cov}}) D_{\mathrm{spread}}
+            + \beta_{\mathrm{cov}} D_{\mathrm{cov}},
+            \\[3pt]
+            && D_{\mathrm{rot}}
+            &=
+            \frac{1}{\pi M}
+            \sum_{(i,j)\in\mathcal{I}}
+            \rho_{\mathrm{geo}}(\mathbf{R}_{i},\mathbf{R}_{j}),
+            \\[6pt]
+            \text{where} &&
+            \\
+            && D_{\mathrm{spread}}
+            &=
+            \frac{1}{Ms}
+            \sum_{(i,j)\in\mathcal{I}}
+            \|\mathbf{y}_{i}-\mathbf{y}_{j}\|_{2},
+            \\[3pt]
+            && D_{\mathrm{cov}}
+            &=
+            \operatorname{clip}_{[0,1]}
+            \!\left(
+                \frac{1}{2M}
+                \sum_{(i,j)\in\mathcal{I}}
+                \left(
+                    1-\hat{\mathbf{u}}_{i}^{\mathsf{T}}\hat{\mathbf{u}}_{j}
+                \right)
+            \right),
+        \end{aligned}
+        \\[6pt]
+        n_{\mathrm{g}} \in \left\{ n \in \mathbb{Z} \mid n \ge 0 \right\},
+        \\[2pt]
+        \lambda,\, \beta_{\mathrm{cov}}
+        \in \left\{ r \in \mathbb{R} \mid 0 \le r \le 1 \right\},
+        \\[2pt]
+        D,\, D_{\mathrm{pos}},\, D_{\mathrm{spread}},\,
+        D_{\mathrm{cov}},\, D_{\mathrm{rot}}
+        \in \left\{ r \in \mathbb{R} \mid 0 \le r \le 1 \right\}.
+    \end{gathered}
+\end{equation}
+
+Here, \(n_{\mathrm{g}}\) denotes the number of grasps retained for
+diversity evaluation, as defined in Eq.~\ref{eq:retained_grasp_count}.
+For \(n_{\mathrm{g}} \geq 2\), all pairwise terms are averaged over
+the set of unique grasp pairs \(\mathcal{I}\), which contains \(M\)
+elements, as defined in Eq.~\ref{eq:grasp_pairs}:
+\begin{equation}
+    \label{eq:grasp_pairs}
+    \begin{gathered}
+        \begin{aligned}
+            \mathcal{I}
+            &=
+            \left\{ (i,j) \in \mathbb{N}^{2}
+            \,\middle|\,
+            1 \le i < j \le n_{\mathrm{g}} \right\},
+            \\[3pt]
+            M
+            &=
+            |\mathcal{I}|
+            =
+            \frac{n_{\mathrm{g}}(n_{\mathrm{g}}-1)}{2},
+        \end{aligned}
+        \\[4pt]
+        M \in \left\{ m \in \mathbb{Z} \mid m \ge 1 \right\}.
+    \end{gathered}
+\end{equation}
+
+The spatial terms use the grasp points $\mathbf{y}_{i}$ projected onto the
+workpiece surface $\partial\mathcal{W}$. $D_{\mathrm{spread}}$ normalizes their
+mean pairwise distance by the bounding-box diagonal $s$, where $\mathbf{e}$
+contains the bounding-box side lengths. \(D_{\mathrm{cov}}\) uses the direction vectors
+\(\hat{\mathbf{u}}_{i}\) from the workpiece centroid \(\mathbf{o}\).
+These vectors, the projected points, and the bounding-box diagonal
+are defined in Eq.~\ref{eq:grasp_spatial_terms}:
+
+\begin{equation}
+    \label{eq:grasp_spatial_terms}
+    \begin{gathered}
+        \begin{aligned}
+            \mathbf{y}_{i}
+            &=
+            \underset{\boldsymbol{\xi} \in \partial\mathcal{W}}{\arg\min}
+            \|\boldsymbol{\xi} - \mathbf{x}_{i}\|_{2},
+            \\[3pt]
+            s
+            &=
+            \|\mathbf{e}\|_{2},
+            \\[3pt]
+            \hat{\mathbf{u}}_{i}
+            &=
+            \frac{\mathbf{y}_{i} - \mathbf{o}}
+            {\|\mathbf{y}_{i} - \mathbf{o}\|_{2} + \varepsilon},
+        \end{aligned}
+        \\[4pt]
+        \mathbf{x}_{i},\, \mathbf{y}_{i},\, \hat{\mathbf{u}}_{i},\, \mathbf{o}
+        \in \mathbb{R}^{3},
+        \quad
+        \partial\mathcal{W} \subset \mathbb{R}^{3},
+        \\[2pt]
+        \mathbf{y}_{i} \neq \mathbf{o},
+        \quad
+        \forall\, i \in \{1,\ldots,n_{\mathrm{g}}\},
+        \\[2pt]
+        \mathbf{e} \in
+        \left\{ \mathbf{v} \in \mathbb{R}^{3} \mid v_{k} > 0,\ k = 1,2,3 \right\},
+        \\[2pt]
+        s,\, \varepsilon \in \left\{ r \in \mathbb{R} \mid r > 0 \right\}.
+    \end{gathered}
+\end{equation}
+The spread term rewards distance between grasps. The coverage term separates
+grasps distributed around the object from grasps concentrated in one region.
+
+The rotational diversity \(D_{\mathrm{rot}}\) is the mean pairwise
+geodesic distance between the grasp orientations, normalized by its
+maximum value \(\pi\). The geodesic distance $\rho_{\mathrm{geo}}$ is defined in
+Eq.~\ref{eq:grasp_geodesic}:
+
+\begin{equation}
+    \label{eq:grasp_geodesic}
+    \begin{gathered}
+        \begin{aligned}
+            \rho_{\mathrm{geo}}(\mathbf{R}_{i},\mathbf{R}_{j})
+            &=
+            \cos^{-1}\!\left( \operatorname{clip}_{[-1,1]}(q_{ij}) \right),
+            \\[3pt]
+            q_{ij}
+            &=
+            \frac{\operatorname{tr}(\mathbf{R}_{i}^{\mathsf{T}}\mathbf{R}_{j}) - 1}{2},
+        \end{aligned}
+        \\[4pt]
+        \mathbf{R}_{i},\, \mathbf{R}_{j} \in SO(3),
+        \quad
+        q_{ij} \in \mathbb{R},
+        \\[2pt]
+        \rho_{\mathrm{geo}}(\mathbf{R}_{i},\mathbf{R}_{j})
+        \in \left\{ r \in \mathbb{R} \mid 0 \le r \le \pi \right\}.
+    \end{gathered}
+\end{equation}
+
+
+    \subsubsection{Normalized Grasp Count ($\hat{n}_{\mathrm{g}}(\mathbf{P})$)}
+
+    The grasp-count objective measures the number of grasps retained for
+    evaluation, rather than the total number of feasible candidates.
+    It rewards a larger retained grasp set under the configured clustering
+    procedure. The count is taken from the same set used for diversity evaluation,
+    as defined in Eq.~\ref{eq:retained_grasp_count}:
+    \begin{equation}
+        \label{eq:retained_grasp_count}
+        n_{\mathrm{g}} =
+        \begin{cases}
+            |\mathcal{H}_{\mathrm{clst}}|,  & \text{if clustering is performed},\\[2pt]
+            |\mathcal{H}_{\mathrm{valid}}|, & \text{otherwise}.
+        \end{cases}
+    \end{equation}
+
+To keep this quantity comparable with the remaining objectives, it is
+normalized by the clustering budget \(K_{\mathrm{clst}}\) (the maximum
+number of grasps retained by the clustering stage) as shown in
+Eq.~\ref{eq:grasp_count_norm}:
+
+\begin{equation}
+    \label{eq:grasp_count_norm}
+    \begin{gathered}
+        \hat{n}_{\mathrm{g}} = \frac{n_{\mathrm{g}}}{K_{\mathrm{clst}}},
+        \\[4pt]
+        K_{\mathrm{clst}} \in \left\{ k \in \mathbb{Z} \mid k \ge 1 \right\},
+        \\[2pt]
+        n_{\mathrm{g}} \in \left\{ n \in \mathbb{Z} \mid 0 \le n \le K_{\mathrm{clst}} \right\},
+        \\[2pt]
+        \hat{n}_{\mathrm{g}} \in \left\{ r \in \mathbb{R} \mid r \in [0,1] \right\}.
+    \end{gathered}
+\end{equation}
+    Since clustering is only applied when more than $K_{\mathrm{clst}}$ valid grasps exist, the
+    condition $n_{\mathrm{g}} \leq K_{\mathrm{clst}}$ holds in both cases and the ratio is bounded
+    by unity without further clipping. A value of one indicates that the layout produced at least as
+    many valid grasps as the clustering budget permits, whereas a value of zero corresponds to a
+    layout for which no valid grasp was found.
+
+    \nomenclature{$\hat{n}_{\mathrm{g}}(\cdot)$}{Normalized grasp count of a gripper layout, i.e.\ the number of evaluated grasps divided by the clustering budget}
+    \nomenclature{$n_{\mathrm{g}}$}{Number of grasps retained for diversity and grasp-count evaluation}
+
+\subsubsection{Normalized Area Calculation ($\hat{A}(\mathbf{P})$)}
+
+    The area of the triangle formed by the three suction cups is computed from their Cartesian
+    coordinates. Using the $x$ and $y$ coordinates \((p_{i,x},p_{i,y})\) of each cup \(i\),
+the triangle area and its upper bound are given in
+Eq.~\ref{eq:cup_triangle_area}:
+    \begin{equation}
+        \label{eq:cup_triangle_area}
+        \begin{gathered}
+            \begin{aligned}
+                A(\mathbf{P})
+                &=
+                \frac{1}{2}
+                \bigl|
+                    (p_{2,x} - p_{1,x})(p_{3,y} - p_{1,y})
+                % \\
+                % &\qquad\quad
+                    - (p_{3,x} - p_{1,x})(p_{2,y} - p_{1,y})
+                \bigr|,
+                \\
+            \end{aligned}
+            \\[4pt]
+            (p_{k,x},\, p_{k,y})^{\mathsf{T}}
+            \in \left\{ \mathbf{v} \in \mathbb{R}^{2} \mid \|\mathbf{v}\|_{2} \le r_{\max} \right\},
+            \quad
+            \forall\, k \in \{1,2,3\},
+            \\[2pt]
+            r_{\max} \in \left\{ r \in \mathbb{R} \mid r \ge 0 \right\}.
+        \end{gathered}
+    \end{equation}
+
+
+    To make this objective comparable in magnitude with the remaining objectives and
+    across workpieces, the area is normalized by a single global constant $A_{\max}$, which is calculated
+    for the largest $r_{\max}$ among all four workpieces. The maximum-area triangle inscribed in a circle is equilateral, and
+    its area is given in Eq.~\ref{eq:cup_area_max}:
+    \begin{equation}
+        \label{eq:cup_area_max}
+        \begin{gathered}
+            A_{\max} = \frac{3\sqrt{3}}{4}\, r_{\max}^{2},
+            \\[4pt]
+            r_{\max} = r_{\max}^{\text{Bunny}} = 0.048\,\mathrm{m},
+            \\[2pt]
+            A_{\max} \in \left\{ r \in \mathbb{R} \mid r \ge 0 \right\}.
+        \end{gathered}
+    \end{equation}
+    Here, $r_{\max}$ is set to the value of the Stanford Bunny. This value is used for all
+    workpieces. Elsewhere in this thesis, $r_{\max}$ denotes the workpiece-specific
+    upper radial bound.
+
+    The normalized area objective is therefore given by
+Eq.~\ref{eq:cup_area_norm}:
+    \begin{equation}
+        \label{eq:cup_area_norm}
+        \begin{gathered}
+        \hat{A} = \frac{A}{A_{\max}} ,
+        \\[2pt]
+        \hat{A} \in \left\{ a \in \mathbb{R} \mid a \in [0,1] \right\}.
+        \end{gathered}
+    \end{equation}
+
+    This objective favors gripper layouts with a wider support polygon, which is associated with
+    the assumption of improved grasp stability.
+
+    \nomenclature{$A(\cdot)$}{Area of the triangle formed by the three suction cups of a gripper layout}
+    \nomenclature{$\hat{A}(\cdot)$}{Normalized triangle-area objective of a gripper layout}
+    \nomenclature{$A_{\max}$}{Global normalization constant: area of the
+    equilateral triangle inscribed in a circle with $r_{\max}$ set to the
+    Stanford Bunny value ($0.048\,\mathrm{m}$), the largest among the four
+    workpieces}
+
+
+Continuity considerations: The suction objectives are not guaranteed to be continuous in the
+decision variables. Small layout changes can alter seal feasibility,
+collision classification, the retained grasp count, or the
+representatives selected by clustering. Abrupt changes can also occur
+when the clustering threshold or elbow stopping criterion is crossed.
+
+If fewer than two grasps remain for diversity evaluation, the pairwise
+diversity components are set to zero. Thus, the evaluator samples
+1,000 initial surface points to provide a dense candidate set. This reduces
+dependence on sparse sampling but does not guarantee continuous
+objectives or the existence of valid grasps.
+
+
+% ============================================================================
+\section{Implementation of Two-Finger Gripper Optimization}
+\label{sec:two_finger_gripper_optimization}
+
+This section describes the implementation of the parallel-jaw geometry and
+the evaluation of a candidate contour at a predefined set of grasp poses.
+The common optimization interface and objective-direction conventions are
+described in Section~\ref{sec:gripper_optimization_framework}.
+
+\subsection{Decision Variables and Fixed Model Parameters}
+\label{sec:two_finger_decision_variables}
+
+The parallel-jaw design is defined by the four continuous spline depth
+parameters in Eq.~\ref{eq:pj_decision_vector}. Each parameter is bounded
+between 1 and 10\,mm. The contour length and the remaining jaw dimensions
+are fixed during optimization.
+
+The fixed geometric dimensions were selected to reflect the
+\texttt{Greifer\_2B} gripper configuration used in the Fraunhofer IPA bin-picking
+demonstration and in the generation of the predefined grasp poses and are listed in Table~\ref{tab:pj_fixed_parameters}. The
+raised pads and spline cuts represent the parameterized gripping regions
+used in this study.
+
+\begin{table}[H]
+    \centering
+    \caption{Fixed parameters of the parallel-jaw evaluation model.}
+    \label{tab:pj_fixed_parameters}
+    \begin{tabular}{@{}lc@{}}
+        \toprule
+        \textbf{Parameter} & \textbf{Value (mm)} \\
+        \midrule
+        Jaw length & 150 \\
+        Jaw depth & 30 \\
+        Jaw width & 50 \\
+        Stroke & 100 \\
+        Contour length $\ell_{\mathrm{gn}}$ & 30 \\
+        Pad projection & 15 \\
+        Voxel edge length & 1 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.6\linewidth]{
+        fig/ch-implementation/Gripper_assembly.PNG
+    }
+    \caption{Parallel-jaw geometry showing the jaw dimensions and
+    raised gripping pads. The contour length defines the extent of
+    the parameterized gripping region.}
+    \label{fig:pj_gripper_assembly}
+\end{figure}
+
+Figure~\ref{fig:pj_gripper_assembly} illustrates the jaw dimensions and
+raised gripping pads used in the evaluation model. The contour is applied
+to the inward-facing surface of each pad.
+
+\nomenclature{$\ell_{\mathrm{gn}}$}{Fixed length of the parallel-jaw gripping contour}
+\nomenclature{$h_j$}{Parallel-jaw contour depth at relative position $j/5$, $j=1,\ldots,4$}
+
+\subsection{Evaluation of the Two-Finger Gripper}
+\label{sec:two_finger_api_evaluation}
+
+For a given workpiece, the evaluation service receives the ordered decision
+vector $\mathbf{q}_{\mathrm{PJ}}$ and returns one proximity score for each
+configured grasp pose. The workpiece poses and their voxel data are prepared
+when the evaluator is initialized. The candidate jaw geometry is then
+generated and voxelized for each evaluation request.
+
+Algorithm~\ref{alg:two_finger_api_evaluation} summarizes the evaluation of
+one candidate.
+
+\begin{algorithm}[htbp]
+    \caption{Evaluation of a parallel-jaw candidate}
+    \label{alg:two_finger_api_evaluation}
+    \begin{algorithmic}[1]
+        \Require Candidate $\mathbf{q}_{\mathrm{PJ}}$, fixed gripper
+                 parameters, and one workpiece with predefined grasp poses
+        \Ensure One proximity score per grasp pose
+        \State Construct the candidate jaw geometry
+        \State Voxelize the left and right jaws on the shared grid
+        \State Select inward-facing jaw voxels in the scoring window
+        \State Compute sampled jaw--jaw collisions
+        \ForAll{predefined grasp poses}
+            \State Use the cached workpiece occupancy and distance map
+            \State Check jaw--workpiece collisions at sampled closing positions
+            \State Identify positions before the first sampled collision
+            \State Calculate the two jaw proximity scores at each reachable position
+            \State Combine the scores and retain the maximum
+        \EndFor
+        \State Return the scores in the configured grasp order
+    \end{algorithmic}
+\end{algorithm}
+
+\subsubsection{Jaw Geometry Construction}
+\label{sec:pj_geometry_construction}
+
+For contour length $\ell_{\mathrm{gn}}=30\,\mathrm{mm}$, the four interior
+depth parameters are located at 6, 12, 18, and 24\,mm along the contour.
+The endpoint depths and endpoint slopes follow the definition in
+Section~\ref{subsubsec:two_finger_theory}.
+
+The implementation constructs a cubic interpolant using
+\texttt{scipy.interpolate.CubicSpline}. The spline is evaluated at 60 positions along the contour. Any sampled
+depth below zero is set to zero before the points are connected to form
+the cutting profile. This prevents the sampled profile from extending
+beyond the uncut pad face in the negative-depth direction.
+
+A rectangular gripping pad is added to the inward-facing side of the first
+jaw. Its depth along the model $x$-axis equals the 30\,mm jaw depth, its
+length along $z$ equals the 30\,mm contour length, and it projects 15\,mm
+inward along $y$. The sampled contour is cut through the jaw depth from
+the pad face using CadQuery~\cite{cadquery2026}. The opposing jaw is
+created by mirroring the first jaw about the $xz$-plane.
+
+The jaw bodies are positioned symmetrically about the model origin. The
+assembly translation includes the pad projection, moving the jaw bodies
+outward relative to an otherwise identical placement without pads. For the
+configured 100\,mm stroke parameter, the uncut pad faces have a nominal
+starting separation of 100\,mm. The actual contour faces can be farther
+apart because material is removed from the pads. This modeled separation
+is not, by itself, a verification of the physical gripper's available travel.
+
+\subsubsection{Grasp Set and Coordinate Transformations}
+\label{sec:grasp_set}
+
+Each grasp is represented by a rigid pose containing both a rotation and
+a translation. For grasp $i$, the pose stored in the CSV is interpreted as
+a transformation from the CSV tool-center-point (TCP) frame to the
+workpiece frame, as given in Eq.~\ref{eq:grasp_rotation}:
+\begin{equation}
+    \label{eq:grasp_rotation}
+    \begin{gathered}
+        {}^{W}\mathbf{T}_{T,i}
+        =
+        \begin{bmatrix}
+            \mathbf{R}_i & \mathbf{t}_i \\
+            \mathbf{0}^{\mathsf{T}} & 1
+        \end{bmatrix}
+        \in \mathrm{SE}(3),
+        \\[4pt]
+        \mathbf{R}_i \in \mathrm{SO}(3),
+        \quad
+        \mathbf{t}_i \in \mathbb{R}^{3},
+        \quad
+        \forall\, i \in \{1,\ldots,n_{\mathrm{PJ}}\}.
+    \end{gathered}
+\end{equation}
+
+The fixed set of poses for a workpiece is defined in
+Eq.~\ref{eq:grasp_orientation_set}:
+
+\begin{equation}
+    \label{eq:grasp_orientation_set}
+    \mathcal{G}_{\mathrm{PJ}}
+    =
+    \left\{
+        {}^{W}\mathbf{T}_{T,1},
+        \ldots,
+        {}^{W}\mathbf{T}_{T,n_{\mathrm{PJ}}}
+    \right\},
+    \qquad
+    n_{\mathrm{PJ}}=4.
+\end{equation}
+
+The predefined grasp poses are generated before optimization using the
+method of Kleeberger et al.~\cite{kleeberger2021paralleljaw}. The
+workpiece surface is represented by sampled points and their normals.
+Pairs of points are examined as potential opposing contacts. Their
+separation is compared with the gripper stroke, while the connecting
+direction and surface normals are used to assess contact orientation
+and friction. For each retained pair, the grasp position is placed at
+the midpoint and discrete rotations about the connecting direction are
+considered. A simplified collision check is then applied to the
+resulting orientations.
+
+The retained candidates are reduced through clustering to obtain a
+diverse set of grasp poses. Four predefined poses are used for each
+workpiece in this study. They remain fixed throughout an optimization
+run, so each jaw candidate is evaluated at the same poses. The
+candidate-specific collision and proximity evaluation is described in
+Section~\ref{sec:grasp_eval}.
+
+\nomenclature{$n_{\mathrm{PJ}}$}{Number of predefined parallel-jaw grasp poses}
+\nomenclature{$\mathcal{G}_{\mathrm{PJ}}$}{Set of predefined parallel-jaw grasp poses}
+
+\subsubsection{Shared Voxel Grid and Cached Workpiece Data}
+\label{sec:pj_cache}
+
+The evaluator uses a shared voxel grid with an edge length of
+$\Delta=1\,\mathrm{mm}$. The grid covers the transformed workpiece poses
+and the bounds of a reference jaw at its modeled starting position and
+over its sampled closing movement. The reference jaw is used to size the
+grid; it is not used as the candidate geometry or as an optimization
+initialization.
+
+For each grasp pose, the transformed workpiece mesh is voxelized on the
+shared grid. Surface voxels are generated from the triangle mesh and
+interior holes are filled. The resulting binary occupancy array is stored
+together with a Euclidean distance transform. The distance transform gives
+the distance from each grid voxel to the nearest occupied workpiece voxel.
+These arrays are created once and reused for subsequent candidates.
+
+The candidate jaws are voxelized once per evaluation request. The workpiece
+occupancy is used for collision checks, while the cached distance map is
+used for the proximity calculation. The implementation stores the cached
+arrays as PyTorch tensors on the selected CPU or GPU. Meshes extending
+outside the cached grid are rejected rather than silently clipped.
+
+\subsubsection{Sampled Closing and Collision Evaluation}
+\label{sec:grasp_eval}
+
+For each grasp pose, the workpiece remains fixed while the jaws close
+symmetrically: the left jaw moves along $+y$ and the right jaw along
+$-y$. The closing motion is sampled in 1\,mm increments per jaw, equal
+to the voxel edge length. The maximum sampled movement is 50\,mm per
+jaw, corresponding to half the configured 100\,mm stroke parameter in
+Table~\ref{tab:pj_fixed_parameters}. This gives 51 sampled positions,
+including the starting position; only positions before the first
+detected collision are considered reachable.
+
+At each sampled position, the implementation checks the complete jaw
+occupancy for overlap with the workpiece occupancy and checks the two jaws
+for overlap with each other. The first colliding position and every
+subsequent position are considered unreachable. If a collision is detected
+at the starting position, the score for that grasp is set to zero.
+
+The checks are performed on voxelized geometry at discrete positions and are not
+continuous mesh collision tests. If no collision is detected within the
+sampled range, the score is calculated from the reachable positions within
+that range without requiring a contact event.
+
+\subsubsection{Scoring-Surface Selection}
+\label{sec:pj_scoring_surface}
+
+The proximity calculation uses a subset of the candidate jaw voxels. A
+left-jaw voxel is considered inward-facing if its neighboring voxel in
+model $+y$ is not occupied by the left jaw. For the right jaw, the
+corresponding neighbor is checked in model $-y$.
+
+The selected voxel centers are also required to lie inside the model-frame
+window
+
+\begin{equation}
+    \label{eq:pj_scoring_window}
+    |x| \leq 15\,\mathrm{mm},
+    \qquad
+    |z| \leq 15\,\mathrm{mm}.
+\end{equation}
+
+The window dimensions correspond to the jaw depth and contour length
+listed in Table~\ref{tab:pj_fixed_parameters} and their half-widths are
+used because the gripping region is centered on the model origin.
+It covers a 30\,mm by 30\,mm projected region around the model
+origin. It is used only to select jaw voxels for the proximity score.
+Collision checking still uses the entire jaw and workpiece occupancies.
+The neighbor test approximates the inward-facing surface and does not
+calculate exact CAD surface normals.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.6\linewidth]{
+        fig/ch-implementation/scoring_voxels.png
+    }
+    \caption{Example of jaw-surface voxels used for proximity evaluation
+    at a sampled closing position.}
+    \label{fig:pj_scoring_voxels}
+\end{figure}
+
+Figure~\ref{fig:pj_scoring_voxels} illustrates the selected jaw-surface
+voxels for a workpiece at one grasp pose. The voxel colors indicate
+their Gaussian proximity to the workpiece: red represents higher
+proximity and blue represents lower proximity. The proximity values
+are averaged separately for the two jaws.
+
+
+\subsection{Objective Evaluation of the Two-Finger Gripper}
+\label{sec:two_finger_objective_evaluation}
+
+For grasp pose $i$, jaw $j\in\{\mathrm{L},\mathrm{R}\}$, and sampled
+closing step $m$, let $\mathcal{S}_{j}$ denote the selected jaw voxels at
+the starting position. Let $d_{i,j,m}(\mathbf{v})$ be the distance obtained
+from the cached workpiece distance map after voxel $\mathbf{v}$ has been
+shifted to closing position $m$.
+
+The individual jaw proximity score is
+
+\begin{equation}
+    \label{eq:pj_jaw_proximity}
+    \begin{gathered}
+        P_{i,j}(m)
+        =
+        \frac{1}{|\mathcal{S}_{j}|}
+        \sum_{\mathbf{v}\in\mathcal{S}_{j}}
+        \exp\!\left[
+            -\frac{1}{2}
+            \left(
+                \frac{d_{i,j,m}(\mathbf{v})}{\sigma}
+            \right)^2
+        \right],
+        \\[4pt]
+        i \in \left\{ k \in \mathbb{Z} \mid k \in [1,n_{\mathrm{PJ}}] \right\},
+        \quad
+        j \in \left\{ s \mid s=\mathrm{L} \text{ or } s=\mathrm{R} \right\},
+        \\[2pt]
+        m \in \left\{ k \in \mathbb{Z} \mid k \in [0,m_{\max}] \right\},
+        \quad
+        n_{\mathrm{PJ}}=4,
+        \quad
+        m_{\max}=50,
+        \\[2pt]
+        \mathcal{S}_{j}
+        \in \left\{ S \subseteq \mathbb{R}^{3}
+        \,\middle|\, 1 \le |S| < \infty \right\},
+        \\[2pt]
+        d_{i,j,m}(\mathbf{v})
+        \in \left\{ r \in \mathbb{R} \mid r \ge 0 \right\},
+        \\[2pt]
+        \sigma \in \left\{ s \in \mathbb{R} \mid s \in (0,\infty) \right\},
+        \quad
+        \sigma=2\,\mathrm{mm},
+        \\[2pt]
+        P_{i,j}(m)
+        \in \left\{ p \in \mathbb{R} \mid p \in [0,1] \right\}.
+    \end{gathered}
+\end{equation}
+
+The distance is measured to the nearest occupied voxel of the full
+workpiece. A closer jaw voxel contributes a larger value, and the mean
+reflects the proximity of the selected jaw region as a whole.
+
+At each sampled position, the two jaw scores are combined using their
+harmonic mean:
+
+\begin{equation}
+    \label{eq:pj_combined_proximity}
+    \begin{gathered}
+        C_i(m)
+        =
+        \begin{cases}
+            \dfrac{
+                2P_{i,\mathrm{L}}(m)P_{i,\mathrm{R}}(m)
+            }{
+                P_{i,\mathrm{L}}(m)+P_{i,\mathrm{R}}(m)
+            },
+            & P_{i,\mathrm{L}}(m)+P_{i,\mathrm{R}}(m)>0, \\[8pt]
+            0, & \text{otherwise},
+        \end{cases}
+        \\[6pt]
+        i \in \left\{ k \in \mathbb{Z} \mid k \in [1,n_{\mathrm{PJ}}] \right\},
+        \quad
+        m \in \left\{ k \in \mathbb{Z} \mid k \in [0,m_{\max}] \right\},
+        \\[2pt]
+        P_{i,\mathrm{L}}(m),\,
+        P_{i,\mathrm{R}}(m),\,
+        C_i(m)
+        \in \left\{ r \in \mathbb{R} \mid r \in [0,1] \right\}.
+    \end{gathered}
+\end{equation}
+
+Let $\mathcal{U}_i(\mathbf{q}_{\mathrm{PJ}})$ be the set of sampled
+closing steps before the first detected collision for grasp $i$. The
+returned objective for that grasp is
+
+\begin{equation}
+    \label{eq:grasp_k}
+    \begin{gathered}
+        k_i(\mathbf{q}_{\mathrm{PJ}})
+        =
+        \begin{cases}
+            \displaystyle
+            \max_{m\in\mathcal{U}_i(\mathbf{q}_{\mathrm{PJ}})} C_i(m),
+            & \mathcal{U}_i(\mathbf{q}_{\mathrm{PJ}})\neq\varnothing, \\[8pt]
+            0,
+            & \mathcal{U}_i(\mathbf{q}_{\mathrm{PJ}})=\varnothing,
+        \end{cases}
+        \\[6pt]
+        \mathcal{U}_i(\mathbf{q}_{\mathrm{PJ}})
+        \subseteq
+        \left\{ m \in \mathbb{Z} \mid m \in [0,m_{\max}] \right\},
+        \\[2pt]
+        i \in
+        \left\{ k \in \mathbb{Z} \mid k \in [1,n_{\mathrm{PJ}}] \right\},
+        \\[2pt]
+        \mathbf{q}_{\mathrm{PJ}}
+        \in \left\{ \mathbf{q} \in \mathbb{R}^{4}
+        \,\middle|\,
+        q_j \in [1,10],\ \forall\, j \in \{1,\ldots,4\} \right\},
+        \\[2pt]
+        k_i(\mathbf{q}_{\mathrm{PJ}})
+        \in \left\{ r \in \mathbb{R} \mid r \in [0,1] \right\}.
+    \end{gathered}
+\end{equation}
+
+The best score is not necessarily obtained at the last collision-free
+position. The returned value is dimensionless and lies in $[0,1]$.
+
+For one workpiece with four grasp poses, the objective vector is
+
+\begin{equation}
+    \label{eq:pj_objective_vector}
+    \begin{gathered}
+        \begin{aligned}
+            && \mathbf{f}(\mathbf{q}_{\mathrm{PJ}})
+            &=
+            \begin{bmatrix}
+                k_1(\mathbf{q}_{\mathrm{PJ}}) &
+                k_2(\mathbf{q}_{\mathrm{PJ}}) &
+                k_3(\mathbf{q}_{\mathrm{PJ}}) &
+                k_4(\mathbf{q}_{\mathrm{PJ}})
+            \end{bmatrix}^{\mathsf{T}},
+        \end{aligned}
+        \\[6pt]
+        \mathbf{f}(\mathbf{q}_{\mathrm{PJ}})
+        \in \left\{
+            \mathbf{x} \in \mathbb{R}^{4}
+            \,\middle|\,
+            0 \le x_{\ell} \le 1,\;
+            \forall\,\ell \in \{1,\ldots,4\}
+        \right\}.
+    \end{gathered}
+\end{equation}
+
+The four objectives are maximized and correspond to the order of the
+grasp poses loaded for the selected workpiece. The same jaw contour is
+used for all poses, so a change that improves proximity at one pose can
+reduce it at another. The optimization therefore seeks a Pareto
+approximation of the available trade-offs.
+
+The proximity score is a geometric proxy. It does not re-evaluate
+friction conditions for the candidate jaw contour or establish gripping
+force, force closure, or successful physical grasping. The score also
+depends on voxel resolution, sampled closing positions, calibration,
+and the modeled jaw geometry.
+
+\nomenclature{$k_i(\cdot)$}{Geometric proximity score for parallel-jaw grasp pose $i$}
+\nomenclature{$\Delta$}{Voxel edge length used in the parallel-jaw evaluator}

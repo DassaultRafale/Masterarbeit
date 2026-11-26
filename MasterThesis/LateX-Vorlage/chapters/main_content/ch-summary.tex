@@ -1,0 +1,98 @@
+\chapter{Summary}
+\label{sec:summary}
+
+\section{Conclusion}
+
+This thesis addresses the time-consuming design of task-specific
+grippers through multi-objective black-box optimization. It
+successfully implements a common framework for suction-cup layout and
+parallel-jaw contour design, allowing five evolutionary algorithms to
+generate and evaluate candidate designs across four workpieces.
+
+For the suction-cup problem, SMS-EMOA is the recommended method among
+those tested. It achieves the lowest mean IGD+ on all four workpieces,
+while its mean archive HV remains close to the highest value in each
+case. It therefore provides the strongest overall result under the
+assessment criterion used in this thesis.
+
+For the parallel-jaw problem, NSGA-II provides a strong starting point.
+It achieves the lowest mean IGD+ on the Knob and Stanford Bunny and is
+nearly tied with NSGA-III on the Connecting rod. CMOPSO achieves the
+lowest mean IGD+ on the IPA Intermediate Plate, while NSGA-III leads on
+the Connecting rod. The results therefore support selecting the method
+according to the gripper problem and workpiece.
+
+The Bayesian minimal test shows rapid early HV improvement per
+evaluation. This makes Bayesian optimization attractive when evaluations
+are significantly more expensive than those considered here. For the
+investigated gripper problems, the interrupted main attempt suggests
+that its evaluation efficiency does not provide a practical advantage.
+
+The HV progression shows that some algorithms continue to improve at
+the selected evaluation limits. Hyperparameter optimization of
+population size and evaluation budget, including longer runs, is
+therefore an important next step.
+
+Overall, the thesis provides a framework for automated gripper-design
+optimization and identifies suitable algorithms for the investigated
+gripper problems and workpieces.
+
+\section{Limitations}
+\label{sec:limitations}
+
+The study used five independent runs per algorithm and workpiece for the
+suction-cup problem and three for the parallel-jaw problem. The statistics
+are descriptive, and small differences should be interpreted cautiously.
+Algorithm parameters were not individually tuned, and some HV curves were
+still rising when the evaluation budget was exhausted.
+
+The suction-cup parameterization does not enforce a minimum distance between
+cup centers. Since angular positions are optimized independently, radial
+bounds alone do not prevent overlapping cups or guarantee physically
+realizable layouts.
+
+The parallel-jaw evaluation uses only four predefined grasp poses. This may
+be adequate for constrained pick-and-place tasks, but bin picking can require
+significantly more poses to accommodate varying object orientations and
+grasp accessibility.
+
+The parallel-jaw proximity score is a geometric proxy based on a selected
+region of the voxelized jaws. Collision checks use discrete closing positions
+and exclude the gripper main body and surrounding environment. Results may
+therefore depend on voxel resolution, grasp-frame calibration, and modeled
+geometry. The score does not reassess friction conditions for each contour
+or establish gripping force or force closure.
+
+No physical validation was performed, and manufacturing effects, material
+behavior, and contact forces were not assessed. The study is also limited
+to four workpieces and restricted design spaces.
+
+\section{Future Work}
+Hyperparameter optimization should investigate population size,
+evaluation budget, and other algorithm-specific settings, such as
+crossover and mutation parameters. Runs beyond the current evaluation
+limits can help determine whether further HV improvements justify the
+additional computational cost. More repetitions and statistical tests
+can strengthen the algorithm comparison.
+
+CUDA Multi-Process Service (MPS) should be considered to enable
+concurrent GPU execution by independent evaluation processes. This
+may improve GPU utilization and evaluation throughput, reducing the
+overall time required for parallel optimization runs. Its effect on
+evaluation time and result consistency should be assessed experimentally.
+
+A non-overlap condition should be added to the suction-cup formulation,
+requiring the distance between every pair of cup centers to be at least the
+cup diameter.
+
+The parallel-jaw evaluation should be validated against direct mesh collision
+and distance calculations, including a study of voxel resolution and sampled
+closing increments. The grasp-frame calibration, physical jaw travel, and
+candidate geometry validity should also be verified. Further work could
+investigate additional design variables and force-based criteria. Physical experiments with selected suction-cup layouts and jaw contours in a
+bin-picking setup could assess whether improved computational objectives lead
+to reliable grasping.
+
+Together, these steps provide a roadmap for selecting suitable
+optimization algorithms and applying the framework to validated,
+automated gripper design for bin-picking applications.
